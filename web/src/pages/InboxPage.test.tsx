@@ -264,6 +264,10 @@ describe("InboxPage", () => {
       "href",
       "/watches/w1",
     );
+    expect(within(panel).getByRole("link", { name: "Open watch" })).toHaveAttribute(
+      "href",
+      "/watches/w1",
+    );
     expect(within(panel).getByRole("region", { name: "Details" })).toHaveTextContent("nameOne");
     await waitFor(() => expect(srv.items()[0]?.read_at).not.toBeNull());
     await userEvent.click(await within(panel).findByRole("button", { name: "Mark unread" }));

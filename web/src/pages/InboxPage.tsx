@@ -905,6 +905,12 @@ function DetailBody({
             </a>
           </Button>
         )}
+        <Button variant="outline" asChild>
+          <Link to={`/watches/${item.watch.id}`}>
+            <Telescope aria-hidden />
+            Open watch
+          </Link>
+        </Button>
         <Button variant="outline" onClick={() => onAction(item.read_at ? "unread" : "read")}>
           {item.read_at ? <Mail aria-hidden /> : <MailOpen aria-hidden />}
           {item.read_at ? "Mark unread" : "Mark read"}

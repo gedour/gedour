@@ -22,10 +22,14 @@ import (
 const (
 	// MaxAttempts is the attempt after which a failing delivery is dead.
 	MaxAttempts = 5
-	// DeliveryLease holds a claimed delivery; it outlasts the slowest send (SMTP, 30 s) by far.
+	// DeliveryLease is the floor lease of a claimed delivery; extended when TelegramTimeout needs longer.
 	DeliveryLease = 2 * time.Minute
 	maxErrorLen   = 1024
-	sendTimeout   = 45 * time.Second
+	// sendTimeout is the floor bound of one delivery attempt (covers SMTP 30 s and Web Push fan-out); extended for TelegramTimeout.
+	sendTimeout = 45 * time.Second
+	// sendMargin leaves room for DB reads before the HTTP call; leaseMargin lets finish() record the outcome before the lease expires.
+	sendMargin  = 15 * time.Second
+	leaseMargin = time.Minute
 	// talkPause holds a Talk channel after a 401. Nextcloud 32 and later answer 429 to every bot of the
 	// sending IP past 10 failures in 30 min, and a success resets nothing: one failure per channel in any 30 min.
 	talkPause = 30 * time.Minute
@@ -60,12 +64,24 @@ type Deliverer struct {
 	loop        *wake.Loop
 	concurrency int
 	drain       time.Duration
+	sendTimeout time.Duration
+	lease       time.Duration
+}
+
+func deliverySendTimeout(tg time.Duration) time.Duration {
+	return max(sendTimeout, tg+sendMargin)
+}
+
+func deliveryLease(send time.Duration) time.Duration {
+	return max(DeliveryLease, send+leaseMargin)
 }
 
 // NewDeliverer builds a delivery loop paced by loop, sending up to concurrency deliveries at once (runner runs
 // the script channels); on stop, sends in flight get drain to finish before they are cancelled.
 func NewDeliverer(pool *pgxpool.Pool, log *zap.Logger, box *secret.Box, sender *notify.Sender, runner *script.Runner, m *Metrics, loop *wake.Loop, concurrency int, drain time.Duration) *Deliverer {
-	return &Deliverer{pool: pool, log: log, box: box, sender: sender, runner: runner, metrics: m, loop: loop, concurrency: max(concurrency, 1), drain: drain}
+	send := deliverySendTimeout(sender.EffectiveTelegramTimeout())
+	return &Deliverer{pool: pool, log: log, box: box, sender: sender, runner: runner, metrics: m, loop: loop,
+		concurrency: max(concurrency, 1), drain: drain, sendTimeout: send, lease: deliveryLease(send)}
 }
 
 type claimed struct {
@@ -224,7 +240,7 @@ const claimSinglesSQL = `WITH lead AS (SELECT x.id, x.channel_id, e.watch_id, e.
 // 017-AC10). A row whose rule is gone has no priority and stays alone; a group of one is a plain single delivery.
 // events_watch_observed_idx keeps each member check to its poll's events, not a scan of events per due row.
 func (d *Deliverer) claimSingles(ctx context.Context, n int) ([]claimed, error) {
-	rows, err := d.pool.Query(ctx, claimSinglesSQL, DeliveryLease.Seconds(), n, digestTypes)
+	rows, err := d.pool.Query(ctx, claimSinglesSQL, d.lease.Seconds(), n, digestTypes)
 	if err != nil {
 		return nil, fmt.Errorf("claim deliveries: %w", err)
 	}
@@ -286,7 +302,7 @@ func (d *Deliverer) claimDigests(ctx context.Context, n int, older bool) ([]clai
 					AND (a.leased_until IS NULL OR a.leased_until <= now()) AND a.digest))
 		UPDATE deliveries x SET claim_token = due.token, leased_until = now() + make_interval(secs => $2)
 		FROM due JOIN whole ON whole.id = due.channel_id WHERE x.id = due.id
-		RETURNING x.id, x.event_id, x.claim_token::text, x.channel_id::text, x.rule_id::text, x.attempts`, n, DeliveryLease.Seconds(), older)
+		RETURNING x.id, x.event_id, x.claim_token::text, x.channel_id::text, x.rule_id::text, x.attempts`, n, d.lease.Seconds(), older)
 	if err != nil {
 		return nil, fmt.Errorf("claim digests: %w", err)
 	}
@@ -346,7 +362,7 @@ func (d *Deliverer) deliver(stop context.Context, j claimed) {
 		return
 	}
 	log := d.log.With(zap.Int64("delivery_id", j.id), zap.String("channel_id", j.channelID))
-	ctx, cancel := context.WithTimeout(stop, sendTimeout)
+	ctx, cancel := context.WithTimeout(stop, d.sendTimeout)
 	defer cancel()
 	start := time.Now()
 	ch, nd, err := d.load(ctx, j)

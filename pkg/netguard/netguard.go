@@ -111,13 +111,14 @@ func (g *Guard) Client(o Options) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: g.control}
 	tr := &http.Transport{
 		// No proxy: a proxy would make the dial check see the proxy, not the destination.
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          50,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		Proxy:               nil,
+		DialContext:         dialer.DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        50,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		// Keep at least 30 s, and never below the client timeout (a slow Telegram send waits longer).
+		ResponseHeaderTimeout: max(30*time.Second, o.Timeout),
 		ExpectContinueTimeout: time.Second,
 	}
 	return &http.Client{

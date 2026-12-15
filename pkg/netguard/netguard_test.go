@@ -151,3 +151,20 @@ func TestClientRedirects(t *testing.T) {
 		t.Fatalf("no-redirect client: %v %v, target hit %d times", resp, err, hits)
 	}
 }
+
+func TestClientResponseHeaderTimeout(t *testing.T) {
+	g, _ := New(nil)
+	for _, tt := range []struct {
+		timeout time.Duration
+		want    time.Duration
+	}{
+		{0, 30 * time.Second},
+		{5 * time.Second, 30 * time.Second},
+		{2 * time.Minute, 2 * time.Minute},
+	} {
+		tr, ok := g.Client(Options{Timeout: tt.timeout}).Transport.(*http.Transport)
+		if !ok || tr.ResponseHeaderTimeout != tt.want {
+			t.Errorf("timeout %s: ResponseHeaderTimeout %v, want %s", tt.timeout, tr.ResponseHeaderTimeout, tt.want)
+		}
+	}
+}

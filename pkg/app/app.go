@@ -186,12 +186,17 @@ const vapidContact = "https://github.com/gedour/gedour"
 
 // newSender builds the channel sender; webhooks, Telegram and Nextcloud Talk go through the guard and follow no redirect.
 func newSender(cfg config.Config, guard *netguard.Guard, build server.BuildInfo) (*notify.Sender, error) {
+	tgTimeout := cfg.TelegramTimeout
+	if tgTimeout <= 0 {
+		tgTimeout = notify.TelegramTimeout
+	}
 	s := &notify.Sender{
 		// The longest per-send bound: post sets each channel's own.
-		Client:      guard.Client(netguard.Options{Timeout: notify.TelegramTimeout, HTTPHosts: cfg.AllowHTTPHosts, NoRedirects: true}),
-		UserAgent:   "gedour/" + build.Version,
-		TelegramURL: cfg.TelegramAPIURL,
-		HTTPHosts:   cfg.AllowHTTPHosts,
+		Client:          guard.Client(netguard.Options{Timeout: max(notify.SendTimeout, tgTimeout), HTTPHosts: cfg.AllowHTTPHosts, NoRedirects: true}),
+		UserAgent:       "gedour/" + build.Version,
+		TelegramURL:     cfg.TelegramAPIURL,
+		TelegramTimeout: tgTimeout,
+		HTTPHosts:       cfg.AllowHTTPHosts,
 	}
 	key, err := secret.ParseKey(cfg.EncryptionKey)
 	if err != nil {

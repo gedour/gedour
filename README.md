@@ -67,6 +67,7 @@ same change in `realm.json`. The `make e2e` entry follows `E2E_PORT`.
 | `GEDOUR_WORKER_POLL` | `60s` | Safety poll: how long a worker loop sleeps at most without a notification or a due time |
 | `GEDOUR_WORKER_CONCURRENCY` | `8` | Runs (and deliveries) one worker process executes at once |
 | `GEDOUR_TELEGRAM_API_URL` | `https://api.telegram.org` | Telegram Bot API base URL |
+| `GEDOUR_TELEGRAM_TIMEOUT` | `120s` | Timeout for asynchronous Telegram deliveries (up to `5m`); inline channel and rule tests stay capped at `20s` |
 | `GEDOUR_SMTP_ADDR` | | `host:port` of the SMTP server; email channels are disabled without it |
 | `GEDOUR_SMTP_FROM` | (required with SMTP) | Sender, e.g. `gedour <gedour@example.com>` |
 | `GEDOUR_SMTP_USERNAME` / `GEDOUR_SMTP_PASSWORD` | | SMTP login (PLAIN), set both or neither |
@@ -678,7 +679,7 @@ Other settings (table in [Configuration](#configuration)) go into the ConfigMap 
 `GEDOUR_PUBLIC_URL` (both roles: required with OIDC on web, and the worker builds the gedour and mark-read-on-open
 links of messages), the `GEDOUR_OIDC_*` role settings (web), `GEDOUR_ALLOW_HTTP_HOSTS` and `GEDOUR_ALLOW_PRIVATE_NETS`
 (both roles: web validates watch URLs, the worker fetches), `GEDOUR_WORKER_POLL` and
-`GEDOUR_WORKER_CONCURRENCY` (worker), `GEDOUR_TELEGRAM_API_URL`, `GEDOUR_SMTP_TLS` and `GEDOUR_SMTP_PLAIN_NETS`
+`GEDOUR_WORKER_CONCURRENCY` (worker), `GEDOUR_TELEGRAM_API_URL`, `GEDOUR_TELEGRAM_TIMEOUT`, `GEDOUR_SMTP_TLS` and `GEDOUR_SMTP_PLAIN_NETS`
 (both). Telegram bot tokens belong to channels, in the database. Never set `GEDOUR_DEV_USER` in a cluster.
 
 ```yaml

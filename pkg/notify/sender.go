@@ -53,9 +53,12 @@ const (
 // SendTimeout bounds one HTTP delivery (webhook, Nextcloud Talk, Web Push).
 const SendTimeout = 10 * time.Second
 
-// TelegramTimeout bounds one Telegram send: a timeout on a message Telegram already posted resends it
-// (sendMessage has no idempotency key). Stays under config.HTTPWriteTimeout, a channel test answers inline.
-const TelegramTimeout = 20 * time.Second
+// TelegramTimeout is the default bound of one asynchronous Telegram send: a timeout on a message Telegram
+// already posted resends it (sendMessage has no idempotency key).
+const TelegramTimeout = 120 * time.Second
+
+// TelegramTestTimeout caps inline channel and rule tests on Telegram so they answer under config.HTTPWriteTimeout.
+const TelegramTestTimeout = 20 * time.Second
 
 const (
 	maxResponse    = 64 << 10
@@ -125,8 +128,10 @@ type Sender struct {
 	Client      *http.Client
 	UserAgent   string
 	TelegramURL string
-	Mailer      *Mailer // nil: email is not configured
-	Now         func() time.Time
+	// TelegramTimeout bounds one asynchronous Telegram send; TelegramTimeout (the package default) when zero.
+	TelegramTimeout time.Duration
+	Mailer          *Mailer // nil: email is not configured
+	Now             func() time.Time
 	// VAPID signs Web Push requests; nil: Web Push is not available.
 	VAPID *webpush.Key
 	// VAPIDSubject is the JWT contact (a URL or mailto:), empty to omit it.
@@ -151,6 +156,22 @@ func (s *Sender) eventURL(link *bool, id int64) string {
 	return strings.TrimRight(s.PublicURL, "/") + "/inbox?event=" + strconv.FormatInt(id, 10)
 }
 
+// EffectiveTelegramTimeout is the asynchronous Telegram send bound this sender uses.
+func (s *Sender) EffectiveTelegramTimeout() time.Duration {
+	if s != nil && s.TelegramTimeout > 0 {
+		return s.TelegramTimeout
+	}
+	return TelegramTimeout
+}
+
+func (s *Sender) telegramTimeout(test bool) time.Duration {
+	t := s.EffectiveTelegramTimeout()
+	if test {
+		return min(t, TelegramTestTimeout)
+	}
+	return t
+}
+
 func (s *Sender) now() time.Time {
 	if s.Now != nil {
 		return s.Now()
@@ -169,7 +190,7 @@ func (s *Sender) Send(ctx context.Context, ch Channel, d Delivery) error {
 		}
 		msg.Gedour = s.eventURL(c.GedourLink, d.Event.ID)
 		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, msg.URL)
-		return s.telegram(ctx, c, ch.Secret, TelegramText(msg))
+		return s.telegram(ctx, c, ch.Secret, TelegramText(msg), d.Test || d.Event.Type == TestEventType)
 	case TypeNextcloudTalk:
 		var c NextcloudTalkConfig
 		if err := json.Unmarshal(ch.Config, &c); err != nil {
@@ -309,7 +330,7 @@ func TelegramText(msg Message) string {
 	return title
 }
 
-func (s *Sender) telegram(ctx context.Context, c TelegramConfig, token, text string) error {
+func (s *Sender) telegram(ctx context.Context, c TelegramConfig, token, text string, test bool) error {
 	body, err := json.Marshal(map[string]any{
 		"chat_id": c.ChatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": true,
 		"disable_notification": c.Silent,
@@ -319,7 +340,7 @@ func (s *Sender) telegram(ctx context.Context, c TelegramConfig, token, text str
 	}
 	// The token is in the path: label stands in for the URL in every error.
 	const label = "telegram"
-	code, head, err := s.post(ctx, TelegramTimeout, label, strings.TrimRight(s.TelegramURL, "/")+"/bot"+token+"/sendMessage", body, http.Header{})
+	code, head, err := s.post(ctx, s.telegramTimeout(test), label, strings.TrimRight(s.TelegramURL, "/")+"/bot"+token+"/sendMessage", body, http.Header{})
 	if err != nil {
 		return err
 	}

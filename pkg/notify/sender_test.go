@@ -532,18 +532,26 @@ func (rt *deadlineRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 }
 
-// A slow Telegram answer must not time out a message it already posted: Telegram waits longer than the rest.
+// A slow Telegram answer must not time out a message it already posted: Telegram waits longer than the rest,
+// while inline test sends stay capped under HTTPWriteTimeout.
 func TestSendTimeoutPerChannel(t *testing.T) {
-	if TelegramTimeout <= SendTimeout || TelegramTimeout >= config.HTTPWriteTimeout {
-		t.Fatalf("TelegramTimeout %s must sit between SendTimeout %s and HTTPWriteTimeout %s", TelegramTimeout, SendTimeout, config.HTTPWriteTimeout)
+	if TelegramTestTimeout <= SendTimeout || TelegramTestTimeout >= config.HTTPWriteTimeout {
+		t.Fatalf("TelegramTestTimeout %s must sit between SendTimeout %s and HTTPWriteTimeout %s", TelegramTestTimeout, SendTimeout, config.HTTPWriteTimeout)
+	}
+	if TelegramTimeout <= TelegramTestTimeout {
+		t.Fatalf("TelegramTimeout %s must exceed TelegramTestTimeout %s", TelegramTimeout, TelegramTestTimeout)
+	}
+	if (*Sender)(nil).EffectiveTelegramTimeout() != TelegramTimeout {
+		t.Fatalf("nil sender timeout %s, want %s", (*Sender)(nil).EffectiveTelegramTimeout(), TelegramTimeout)
 	}
 	rt := &deadlineRT{left: map[string]time.Duration{}}
 	s := &Sender{Client: &http.Client{Transport: rt}, UserAgent: "gedour/test", TelegramURL: "https://tg.test"}
 	tg, _ := json.Marshal(TelegramConfig{ChatID: "-1001"})
 	wh, _ := json.Marshal(WebhookConfig{URL: "https://hook.test/x"})
 	talk, _ := json.Marshal(NextcloudTalkConfig{URL: "https://talk.test", Conversation: "abcd"})
+	tgCh := Channel{Type: TypeTelegram, Config: tg, Secret: "1:tok"}
 	for _, ch := range []Channel{
-		{Type: TypeTelegram, Config: tg, Secret: "1:tok"},
+		tgCh,
 		{Type: TypeWebhook, Config: wh, Secret: "k"},
 		{Type: TypeNextcloudTalk, Config: talk, Secret: "k"},
 	} {
@@ -551,9 +559,43 @@ func TestSendTimeoutPerChannel(t *testing.T) {
 			t.Fatalf("%s: %v", ch.Type, err)
 		}
 	}
-	for host, want := range map[string]time.Duration{"tg.test": TelegramTimeout, "hook.test": SendTimeout, "talk.test": SendTimeout} {
+	check := func(host string, want time.Duration) {
+		t.Helper()
 		if got := rt.left[host]; got > want || got < want-time.Second {
 			t.Errorf("%s: deadline in %s, want %s", host, got, want)
 		}
+	}
+	check("tg.test", TelegramTimeout)
+	check("hook.test", SendTimeout)
+	check("talk.test", SendTimeout)
+
+	if err := s.SendDigest(context.Background(), tgCh, Digest{Deliveries: []Delivery{sample}}); err != nil {
+		t.Fatalf("digest: %v", err)
+	}
+	check("tg.test", TelegramTimeout)
+
+	// Inline test sends (channel test and rule live test) keep Telegram under HTTPWriteTimeout, and respect a shorter custom timeout.
+	liveTest := sample
+	liveTest.Test = true
+	for _, tt := range []struct {
+		cfg, wantReal, wantTest time.Duration
+	}{
+		{0, TelegramTimeout, TelegramTestTimeout},
+		{45 * time.Second, 45 * time.Second, TelegramTestTimeout},
+		{5 * time.Second, 5 * time.Second, 5 * time.Second},
+	} {
+		s.TelegramTimeout = tt.cfg
+		if err := s.Send(context.Background(), tgCh, sample); err != nil {
+			t.Fatalf("real (%s): %v", tt.cfg, err)
+		}
+		check("tg.test", tt.wantReal)
+		if err := s.Send(context.Background(), tgCh, TestDelivery(time.Now())); err != nil {
+			t.Fatalf("channel test (%s): %v", tt.cfg, err)
+		}
+		check("tg.test", tt.wantTest)
+		if err := s.Send(context.Background(), tgCh, liveTest); err != nil {
+			t.Fatalf("rule live test (%s): %v", tt.cfg, err)
+		}
+		check("tg.test", tt.wantTest)
 	}
 }

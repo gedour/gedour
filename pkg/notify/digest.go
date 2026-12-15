@@ -214,7 +214,7 @@ func (s *Sender) SendDigest(ctx context.Context, ch Channel, dg Digest) error {
 		}
 		dg.Link = linkOn(c.GedourLink)
 		dg.upstream = s.digestUpstream(c.ReadOnOpen, ch.OwnerID)
-		return s.telegram(ctx, c, ch.Secret, TelegramDigest(dg, s.inboxURL()))
+		return s.telegram(ctx, c, ch.Secret, TelegramDigest(dg, s.inboxURL()), false)
 	case TypeNextcloudTalk:
 		var c NextcloudTalkConfig
 		if err := json.Unmarshal(ch.Config, &c); err != nil {

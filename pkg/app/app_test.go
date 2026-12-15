@@ -228,9 +228,29 @@ func TestNewSender(t *testing.T) {
 			t.Errorf("encryption key %q: want an error", bad)
 		}
 	}
-	// The client bound caps every send: below TelegramTimeout it cuts Telegram's own.
-	if s.Client.Timeout < notify.TelegramTimeout {
-		t.Fatalf("client timeout %s below TelegramTimeout %s", s.Client.Timeout, notify.TelegramTimeout)
+	// The client and transport header bounds cap every send: below TelegramTimeout they cut Telegram's own.
+	if s.TelegramTimeout != notify.TelegramTimeout || s.Client.Timeout < notify.TelegramTimeout {
+		t.Fatalf("default telegram timeout %s / client timeout %s, want >= %s", s.TelegramTimeout, s.Client.Timeout, notify.TelegramTimeout)
+	}
+	if tr, ok := s.Client.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout < notify.TelegramTimeout {
+		t.Fatalf("transport ResponseHeaderTimeout below TelegramTimeout %s", notify.TelegramTimeout)
+	}
+	for _, tt := range []struct {
+		cfg, wantTG, wantClient time.Duration
+	}{
+		{3 * time.Minute, 3 * time.Minute, 3 * time.Minute},
+		{5 * time.Second, 5 * time.Second, notify.SendTimeout},
+	} {
+		c := cfg
+		c.TelegramTimeout = tt.cfg
+		cs, err := newSender(c, guard, server.BuildInfo{})
+		if err != nil {
+			t.Fatalf("telegram timeout %s: %v", tt.cfg, err)
+		}
+		tr, _ := cs.Client.Transport.(*http.Transport)
+		if cs.TelegramTimeout != tt.wantTG || cs.Client.Timeout != tt.wantClient || tr.ResponseHeaderTimeout < tt.wantClient {
+			t.Errorf("cfg %s: tg=%s client=%s header=%s", tt.cfg, cs.TelegramTimeout, cs.Client.Timeout, tr.ResponseHeaderTimeout)
+		}
 	}
 	for _, tt := range []struct{ role, public, sub string }{
 		{config.RoleWorker, "", vapidContact},

@@ -29,6 +29,9 @@ const (
 // HTTPWriteTimeout bounds writing one response of the HTTP listeners; a handler doing slow work keeps under it.
 const HTTPWriteTimeout = 30 * time.Second
 
+// MaxTelegramTimeout caps GEDOUR_TELEGRAM_TIMEOUT so delivery leases stay bounded.
+const MaxTelegramTimeout = 5 * time.Minute
+
 // Config is the process configuration, read from GEDOUR_* environment variables.
 type Config struct {
 	Role            string
@@ -70,6 +73,8 @@ type Config struct {
 
 	// TelegramAPIURL is the Bot API base URL (a stub in tests).
 	TelegramAPIURL string
+	// TelegramTimeout bounds one asynchronous Telegram delivery; inline tests stay under HTTPWriteTimeout.
+	TelegramTimeout time.Duration
 	// SMTPAddr (host:port) enables email channels; the other SMTP fields configure that server.
 	SMTPAddr     string
 	SMTPUsername string
@@ -122,6 +127,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("parse GEDOUR_WORKER_CONCURRENCY: %w", err)
 	}
+	tgTimeout, err := getDuration("GEDOUR_TELEGRAM_TIMEOUT", "120s")
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		Role:            getEnv("GEDOUR_ROLE", RoleAll),
 		HTTPAddr:        getEnv("GEDOUR_HTTP_ADDR", ":8080"),
@@ -148,6 +157,7 @@ func Load() (Config, error) {
 		WorkerPoll:         poll,
 		WorkerConcurrency:  concurrency,
 		TelegramAPIURL:     getEnv("GEDOUR_TELEGRAM_API_URL", "https://api.telegram.org"),
+		TelegramTimeout:    tgTimeout,
 		SMTPAddr:           os.Getenv("GEDOUR_SMTP_ADDR"),
 		SMTPUsername:       os.Getenv("GEDOUR_SMTP_USERNAME"),
 		SMTPPassword:       os.Getenv("GEDOUR_SMTP_PASSWORD"),
@@ -197,6 +207,9 @@ func (c Config) Validate() error {
 	}
 	if err := absoluteURL(c.TelegramAPIURL); err != nil {
 		errs = append(errs, fmt.Errorf("GEDOUR_TELEGRAM_API_URL: %w", err))
+	}
+	if c.TelegramTimeout <= 0 || c.TelegramTimeout > MaxTelegramTimeout {
+		errs = append(errs, fmt.Errorf("GEDOUR_TELEGRAM_TIMEOUT must be positive and at most %s", MaxTelegramTimeout))
 	}
 	errs = append(errs, c.validateSMTP()...)
 	// Both roles read credentials: web seals them, the worker opens them.

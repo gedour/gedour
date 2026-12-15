@@ -24,6 +24,7 @@ func valid() Config {
 		WorkerPoll:         2 * time.Second,
 		WorkerConcurrency:  8,
 		TelegramAPIURL:     "https://api.telegram.org",
+		TelegramTimeout:    120 * time.Second,
 		SMTPTLS:            "starttls",
 	}
 }
@@ -42,6 +43,11 @@ func TestValidateWorker(t *testing.T) {
 		{"web role ignores worker settings", func(c *Config) { c.Role, c.WorkerPoll = RoleWeb, 0 }, ""},
 		{"web role checks the allowlist too", func(c *Config) { c.Role, c.AllowPrivateNets = RoleWeb, []string{"x"} }, "GEDOUR_ALLOW_PRIVATE_NETS"},
 		{"telegram url", func(c *Config) { c.TelegramAPIURL = "api.telegram.org" }, "GEDOUR_TELEGRAM_API_URL"},
+		{"telegram timeout zero", func(c *Config) { c.TelegramTimeout = 0 }, "GEDOUR_TELEGRAM_TIMEOUT"},
+		{"telegram timeout negative", func(c *Config) { c.TelegramTimeout = -time.Second }, "GEDOUR_TELEGRAM_TIMEOUT"},
+		{"telegram timeout too high", func(c *Config) { c.TelegramTimeout = MaxTelegramTimeout + time.Second }, "GEDOUR_TELEGRAM_TIMEOUT"},
+		{"telegram timeout max", func(c *Config) { c.TelegramTimeout = MaxTelegramTimeout }, ""},
+		{"telegram timeout short", func(c *Config) { c.TelegramTimeout = 5 * time.Second }, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := valid()
@@ -226,7 +232,7 @@ func TestLoad(t *testing.T) {
 	if c.WorkerPoll != time.Minute || c.WorkerConcurrency != 8 || c.AllowPrivateNets != nil {
 		t.Fatalf("worker defaults: %+v", c)
 	}
-	if c.TelegramAPIURL != "https://api.telegram.org" || c.SMTPTLS != "starttls" || c.SMTP() {
+	if c.TelegramAPIURL != "https://api.telegram.org" || c.TelegramTimeout != 120*time.Second || c.SMTPTLS != "starttls" || c.SMTP() {
 		t.Fatalf("channel defaults: %+v", c)
 	}
 	if c.SessionTTL != 168*time.Hour || c.SessionIdleTimeout != 24*time.Hour {
@@ -256,6 +262,7 @@ func TestLoad(t *testing.T) {
 	t.Setenv("GEDOUR_WORKER_POLL", "500ms")
 	t.Setenv("GEDOUR_WORKER_CONCURRENCY", "3")
 	t.Setenv("GEDOUR_TELEGRAM_API_URL", "http://127.0.0.1:1")
+	t.Setenv("GEDOUR_TELEGRAM_TIMEOUT", "45s")
 	t.Setenv("GEDOUR_SMTP_ADDR", "mail:25")
 	t.Setenv("GEDOUR_SMTP_USERNAME", "su")
 	t.Setenv("GEDOUR_SMTP_PASSWORD", "sp")
@@ -268,7 +275,7 @@ func TestLoad(t *testing.T) {
 	if strings.Join(c.AllowPrivateNets, "|") != "127.0.0.0/8|10.0.0.0/8" || c.WorkerPoll != 500*time.Millisecond || c.WorkerConcurrency != 3 {
 		t.Fatalf("worker env not read: %+v", c)
 	}
-	if c.TelegramAPIURL != "http://127.0.0.1:1" || c.SMTPAddr != "mail:25" || c.SMTPUsername != "su" || c.SMTPPassword != "sp" ||
+	if c.TelegramAPIURL != "http://127.0.0.1:1" || c.TelegramTimeout != 45*time.Second || c.SMTPAddr != "mail:25" || c.SMTPUsername != "su" || c.SMTPPassword != "sp" ||
 		c.SMTPFrom != "g@x.test" || c.SMTPTLS != "none" || strings.Join(c.SMTPPlainNets, "|") != "10.0.0.0/8|172.16.0.0/12" {
 		t.Fatalf("channel env not read: %+v", c)
 	}
@@ -289,7 +296,7 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
-	for _, key := range []string{"GEDOUR_SHUTDOWN_TIMEOUT", "GEDOUR_SESSION_TTL", "GEDOUR_SESSION_IDLE_TIMEOUT", "GEDOUR_API_KEY_SIGNIN_MAX_AGE", "GEDOUR_WORKER_POLL", "GEDOUR_WORKER_CONCURRENCY"} {
+	for _, key := range []string{"GEDOUR_SHUTDOWN_TIMEOUT", "GEDOUR_SESSION_TTL", "GEDOUR_SESSION_IDLE_TIMEOUT", "GEDOUR_API_KEY_SIGNIN_MAX_AGE", "GEDOUR_WORKER_POLL", "GEDOUR_WORKER_CONCURRENCY", "GEDOUR_TELEGRAM_TIMEOUT"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "soon")
 			if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {

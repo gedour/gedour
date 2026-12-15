@@ -329,18 +329,25 @@ func TestPushTestSend(t *testing.T) {
 	}
 }
 
-// One delivery's fan-out of MaxDevices hung pushes still ends inside the send timeout and the lease.
+// One delivery's fan-out of MaxDevices hung pushes, and any configured Telegram timeout, still end inside the
+// deliverer's send timeout and lease.
 func TestPushFanOutFitsTimeout(t *testing.T) {
 	rounds := time.Duration((MaxDevices + pushParallel - 1) / pushParallel)
 	if rounds*notify.SendTimeout >= sendTimeout || sendTimeout >= DeliveryLease {
 		t.Fatalf("%d rounds of %s do not fit %s", rounds, notify.SendTimeout, sendTimeout)
 	}
-	if notify.TelegramTimeout >= sendTimeout {
-		t.Fatalf("a Telegram send (%s) does not fit %s", notify.TelegramTimeout, sendTimeout)
+	for _, tg := range []time.Duration{5 * time.Second, notify.TelegramTimeout, config.MaxTelegramTimeout} {
+		d := NewDeliverer(nil, nil, nil, &notify.Sender{TelegramTimeout: tg}, nil, nil, nil, 1, time.Second)
+		if tg >= d.sendTimeout || d.sendTimeout >= d.lease {
+			t.Fatalf("TelegramTimeout %s: sendTimeout %s, lease %s do not nest", tg, d.sendTimeout, d.lease)
+		}
 	}
-	// "Send test" answers on the request: its fan-out stops before the write timeout.
+	// "Send test" answers on the request: its fan-out and Telegram test sends stop before the write timeout.
 	if pushTestTimeout <= 0 || pushTestTimeout >= config.HTTPWriteTimeout {
 		t.Fatalf("test fan-out bound %s, write timeout %s", pushTestTimeout, config.HTTPWriteTimeout)
+	}
+	if notify.TelegramTestTimeout <= 0 || notify.TelegramTestTimeout >= config.HTTPWriteTimeout {
+		t.Fatalf("Telegram test bound %s, write timeout %s", notify.TelegramTestTimeout, config.HTTPWriteTimeout)
 	}
 }
 

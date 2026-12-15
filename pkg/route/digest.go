@@ -321,7 +321,7 @@ func (d *Deliverer) loadDigest(ctx context.Context, log *zap.Logger, typ string,
 // (012-AC3, 012-AC7, 017-AC8).
 func (d *Deliverer) deliverDigest(stop context.Context, j claimed) {
 	log := d.log.With(zap.String("channel_id", j.channelID), zap.Int("deliveries", len(j.batch)), zap.Bool("poll", j.poll))
-	ctx, cancel := context.WithTimeout(stop, sendTimeout)
+	ctx, cancel := context.WithTimeout(stop, d.sendTimeout)
 	defer cancel()
 	start := time.Now()
 	ids := make([]int64, len(j.batch))

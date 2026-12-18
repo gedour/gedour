@@ -191,9 +191,10 @@ keys dead for over 30 days go away at the next creation. A session acting as a u
 |---|---|---|
 | `read` (default) | Your inbox with release notes, your watches with their config and the attached credential's ID, rules with filters, deliveries with their channel's name and without logs or errors | Credential secrets, channel targets, scripts, audit, other users' data, admin, other keys |
 | `write` | Also inbox state, and scheduling a run of one of your watches | Creating or changing anything else |
-| `manage` | Also the list of channels (ID, name, type) and credentials (ID, name, kind), creating and editing rules and watches, within [the refusals below](#mcp) | Credential secrets, channel targets, delete |
+| `manage` | Also the list of channels (ID, name, type) and credentials (ID, name, kind), creating and editing rules, and creating, editing and deleting watches, within [the refusals below](#mcp) | Credential secrets, channel targets, rule delete |
 
-A hijacked `manage` key can silence alerts by disabling a rule or pausing a watch, route events to your existing
+A hijacked `manage` key can silence alerts by disabling a rule or pausing a watch, delete watches along with their
+events, inbox items, observed states and single-watch rules, route events to your existing
 channels, attach a credential to a watch on any repository or project at a target that credential already reaches,
 or, for one no watch uses, at its kind's default host, which reads your private repositories into the inbox, detach one, which silences a private watch, and put a watch name of its choosing, and text and links from a repository it controls, in their
 messages: give it only to clients that confirm writes with a person. It opens no new destination, with one limit: a
@@ -247,12 +248,13 @@ Or per project, in `.mcp.json`, with the key in an environment variable:
 | `list_credentials` | Your credentials: ID, name and kind, nothing else | `manage` key |
 | `create_watch` | Creates a watch, with a credential within the rule below | `manage` key; shared budget; refused past 200 owned watches |
 | `update_watch` | Changes a watch's name, config, credential, schedule or paused state | `manage` key; shared budget |
+| `delete_watch` | Permanently deletes one of your watches, its events, inbox items, observed states and any rule targeting only it | `manage` key; shared budget |
 | `create_rule`, `update_rule` | Create or change a routing rule, with the same checks as the UI; `watch_ids` as in the API | `manage` key; shared budget; at most 100 rules |
 
 A key sees what its owner sees through the REST API. A `read` key reaches the first nine rows and gets `-32602` on the
 others. A `write` key also changes inbox state and schedules watch runs, nothing else. A `manage` key reaches every row.
 Only `create_watch` and `update_watch` take a free-form object, `config`, and a `credential_id`. No input names a URL or a host
-outside that `config`. The shared budget is a burst of 6, then one every 10 s, per key and replica, across `run_watch` and the four edits.
+outside that `config`. The shared budget is a burst of 6, then one every 10 s, per key and replica, across `run_watch` and the five manage mutations.
 
 A `manage` key has two refusals, because a config decides where gedour sends requests and with which token:
 
@@ -263,7 +265,7 @@ While the upstream's rate limit holds a watch, a key's `update_watch` leaves its
 
 A host a watch targets may still answer a redirect to a host you never named. The worker follows up to 5, over HTTPS or to an allowed `http` host, through the same address checks, and drops `Authorization`, `Private-Token` and `Referer` when leaving the original host. A registry's token challenge names its token host the same way, and gets a key's watch's credential only on a registry the credential rule above allows.
 
-`run_watch` writes `watch.run_requested`, and the manage edits their usual `watch.*` and `rule.*` rows, in the audit log with the key's ID, and the Audit page shows `via key <name>` to the key's owner, and the ID to others
+`run_watch` writes `watch.run_requested`, and the manage mutations their usual `watch.*` and `rule.*` rows, in the audit log with the key's ID, and the Audit page shows `via key <name>` to the key's owner, and the ID to others
 or once the key is gone. Inbox marks are not audited, as on REST; the log lines cover them.
 
 - **Untrusted output**: release notes, titles and errors come from third parties. Every successful result is one text block: any notice about the key, a warning, then the data

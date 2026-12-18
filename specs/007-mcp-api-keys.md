@@ -15,8 +15,8 @@ The API accepts only a browser session with a CSRF token, so nothing unattended 
 
 gedour exposes an MCP server at `/mcp`. A user creates an API key on a new page, sees it once, and puts it
 in their MCP client. The client then reads that user's inbox, watches, events, rules and deliveries,
-with a `write` key marks inbox items and asks a watch to run, and with a `manage` key creates and edits watches
-and rules. It sees what the user sees in the UI, and never channel targets, credential secrets, scripts or admin
+with a `write` key marks inbox items and asks a watch to run, and with a `manage` key creates, edits and deletes watches
+and creates and edits rules. It sees what the user sees in the UI, and never channel targets, credential secrets, scripts or admin
 functions. Keys can be revoked, expire unless created without an end date, and stop working when the account is
 disabled, purged or loses its access.
 
@@ -157,6 +157,7 @@ The read tools, write tools and the manage reads also set `destructiveHint: fals
 | `list_credentials` | `list-credentials` | manage | true | `id`, `name`, `kind` only, for `credential_id` ([016](016-mcp-credentials.md)) |
 | `create_watch` | `create-watch` | manage | false | `credential_id` under the credential target rule ([016](016-mcp-credentials.md)) |
 | `update_watch` | `update-watch` | manage | false | `credential_id` under the credential target rule; `""` detaches ([016](016-mcp-credentials.md)) |
+| `delete_watch` | `delete-watch` | manage | false | Irreversible; deletes events, inbox items, observed states and single-watch rules |
 | `create_rule` | `create-rule` | manage | false | |
 | `update_rule` | `update-rule` | manage | false | |
 
@@ -173,7 +174,7 @@ The read tools, write tools and the manage reads also set `destructiveHint: fals
 | `run-all-watches` | Fan-out on one call |
 | Audit, admin, act-as, API keys, `me` | Other accounts' data, escalation, or the CSRF token |
 | Inbox stream | SSE, never ends |
-| Watch and rule delete | Irreversible, and it deletes history; a client can pause a watch or disable a rule |
+| Rule delete | Irreversible; a client can disable a rule (watch delete was added later as `delete_watch`) |
 | Rule preview, shares | Not needed to create and edit; a share gives another user access |
 
 ### Security
@@ -207,7 +208,7 @@ decision, in the UI.
 
 **Rate limits.** Per key, per replica, with the `route` limiter moved to a shared package, unchanged:
 5 requests/s with a burst of 20 on `POST /mcp` (HTTP 429 and `Retry-After`), and on top a burst of 6 then one every
-10 s for `run_watch` and the four manage mutations together (`isError`). `create_watch` refuses past 200 owned watches, as REST has no
+10 s for `run_watch` and the five manage mutations together (`isError`). `create_watch` refuses past 200 owned watches, as REST has no
 cap and each watch costs the worker a fetch; rules already have `MaxRules`. During an upstream's rate-limit hold, a key's `update_watch` leaves `next_run_at` alone, as a schedule change, an unpause or a retarget would otherwise walk past the hold. Body capped at 1 MiB (413). Auth runs before the body is read. A wrong key costs one primary key
 lookup and 256 bits defeat guessing, so failed keys get a metric and no IP limiter.
 
@@ -217,7 +218,7 @@ lookup and 256 bits defeat guessing, so failed keys get a metric and no IP limit
 |---|---|---|
 | read | Owner's inbox with release notes, owned and shared watches with config, their owner's name and ID and the attached credential's ID, rules with filters, deliveries with their channel's name and without logs or errors | Credential secrets, channel targets, scripts, audit, other users' data, admin, other keys |
 | write | Also inbox state, and scheduling a run of a watch the owner can write | Creating or changing anything else |
-| manage | Also the list of channels and of credentials (id, name, kind), creating and editing rules and watches, within the host and credential rules above | Credential secrets, channel targets, delete, shares |
+| manage | Also the list of channels and of credentials (id, name, kind), creating and editing rules, and creating, editing and deleting watches, within the host and credential rules above | Credential secrets, channel targets, rule delete, shares |
 
 Bounded by expiry (none on a `never` key), the sign-in freshness check and revocation.
 
@@ -256,7 +257,7 @@ no taint field, and no marking stops a model that decides to obey. So the defenc
    client's to gate. A fully hijacked key does at worst:
    - `write`: marks inbox items and schedules watch runs.
    - `manage`: also routes events to the owner's existing channels, adds watches on known hosts, with a name of
-     its choosing and text and links from a repository it controls reaching those channels' messages, and **silences alerts** by disabling a rule or pausing a watch. Accepted by babs (Q2).
+     its choosing and text and links from a repository it controls reaching those channels' messages, **silences alerts** by disabling a rule or pausing a watch, and deletes watches along with their history and single-watch rules. Accepted by babs (Q2, watch delete added later).
    - `manage`, since [016](016-mcp-credentials.md): also attaches a credential to a watch on any repository or project at a target the credential already reaches, or, for one no watch uses, at its kind's default host, which reads the owner's private repositories into the inbox, and detaches a credential, which silences a private watch. Audited with the key's ID. Give
      `manage` to clients that confirm writes with a human.
 2. **Output marks all of it as untrusted.** Every field, as a per-field list would rot.
@@ -288,7 +289,7 @@ README section: creating a key, `claude mcp add` and `.mcp.json` examples, tool 
 - Keys on the REST API.
 - MCP resources, prompts, `subscriptions/listen`, SSE responses, list-changed notifications, tasks.
 - stdio transport or a local binary mode.
-- Channel, credential and script management; deleting watches or rules; shares.
+- Channel, credential and script management; deleting rules (watch delete was added later as `delete_watch`); shares.
 - Admin view or revocation of another user's keys, other than disable, purge, or act-as.
 - A global off switch: an operator blocks `/mcp` at the ingress.
 - Per-tool scopes, key IP allowlists, shared rate limits across replicas.
@@ -329,7 +330,7 @@ Transport and auth:
 
 Tools:
 
-- [x] **AC23** `tools/list` returns 9 tools to a `read` key, 14 to a `write` key and all 21 to a `manage` key (amended by [016](016-mcp-credentials.md)), in the table's order, with `cacheScope: private`. A key calling a tool above its scope gets `-32602` and nothing changes.
+- [x] **AC23** `tools/list` returns 9 tools to a `read` key, 15 to a `write` key and all 23 to a `manage` key (amended by [016](016-mcp-credentials.md), [020](020-inbox-watch-filter.md), and `delete_watch`), in the table's order, with `cacheScope: private`. A key calling a tool above its scope gets `-32602` and nothing changes.
 - [x] **AC24** Each read tool returns the REST data of that user. Alice's key on Bob's watch gets `isError` not found. A shared watch reads. `run_watch` on a read-only share gets `isError` forbidden.
 - [x] **AC25** Each `inputSchema` matches its operation in `api/openapi.json`. Invalid arguments get `isError` with the field. No tool input has a `url`, `host` or free-form object field, but `config` on `create_watch` and `update_watch`, and none has `credential_id`: the test walks the whole catalog. Amended by [016](016-mcp-credentials.md): `create_watch` and `update_watch` have `credential_id`.
 - [x] **AC26** `run_watch` moves `next_run_at` and writes `watch.run_requested` with the key's `api_key_id`. A paused watch gets `isError`, and so does a key's call while the upstream's rate limit holds the watch (`last_status` `rate_limited`, `next_run_at` ahead): a person's "run now" may override that hold, an unattended client may not. A 429 ending a run outranks a run-now made during that run. A REST audit row has `api_key_id` null. The audit view shows the key's name to its owner, and its ID to others or once the key is gone.
@@ -354,7 +355,7 @@ Manage:
 - [x] **AC37** `create_rule` and `update_rule` keep the REST checks: another user's channel or an unreadable watch gets `isError`, a bad filter gets `isError` with the field, `MaxRules` holds.
 - [x] **AC38** `list_channels` returns only `id`, `name` and `type`: a webhook channel's URL and `last4` appear nowhere in the result.
 - [x] **AC41** During a rate-limit hold, a key's `update_watch` changing schedule, paused or target leaves `next_run_at` alone. The same edit on a session moves it.
-- [x] **AC39** Each manage mutation writes its usual audit row with the key's `api_key_id`. The 201st owned watch through a key gets `isError`. The 7th mutation in a burst, mixed with `run_watch`, gets `isError`. No delete, share or credential tool exists at any scope (since [016](016-mcp-credentials.md), but `list_credentials`).
+- [x] **AC39** Each manage mutation writes its usual audit row with the key's `api_key_id`. The 201st owned watch through a key gets `isError`. The 7th mutation in a burst, mixed with `run_watch`, gets `isError`. No rule delete, share or credential mutation tool exists at any scope (`list_credentials` added by [016](016-mcp-credentials.md), `delete_watch` added later).
 
 ## Phases
 
@@ -381,7 +382,7 @@ Manage:
 
 ### Phase 4 — Manage tools
 
-- Work: the 6 manage tools (7 since [016](016-mcp-credentials.md)); a key flag on the context read by `watch` for the credential, config and host checks (the credential check is the target rule since [016](016-mcp-credentials.md)); watch cap; shared mutation limit; `list_channels` shaping; README's warning on `manage`.
+- Work: the 6 manage tools (7 since [016](016-mcp-credentials.md), 8 with `delete_watch`); a key flag on the context read by `watch` for the credential, config and host checks (the credential check is the target rule since [016](016-mcp-credentials.md)); watch cap; shared mutation limit; `list_channels` shaping; README's warning on `manage`.
 - **Covers**: AC23 (manage part), AC25 (`config`), AC34 to AC39, AC41.
 - **Data model impact**: none.
 - **DoD**: `make test` exits 0 with AC34 to AC36 run through `/mcp` and through a session on the same watch; `make e2e` exits 0 with a key creating a rule on `/mcp` and the rule showing in the UI; `make coverage` exits 0 on both floors; `pre-commit run --all-files` exits 0.
@@ -430,7 +431,7 @@ None. Answered by babs:
 - Three nested scopes: per-tool scopes need a UI nobody asked for.
 - `never` is not the default, and does not skip the sign-in check: that check is the only bound left on such a key.
 - A key cannot attach a credential, retarget one, or reach a new host: these are this spec's additions to Q2, as `manage` would otherwise hand the owner's tokens to an injected prompt. Cost: a private repository or a new host starts in the UI. Overturnable, at that risk. Overturned for credentials by [016](016-mcp-credentials.md): a key attaches or retargets one to a target it already reaches.
-- No delete tool: Q2 asked for creation and edition.
+- No delete tool: Q2 asked for creation and edition. Overturned for watches later (`delete_watch`); rule delete remains out.
 - A read-write sharee on a session can add a host to the owner's known set by retargeting a watch with no credential. REST allows that retarget, and exploiting it takes a malicious sharee and a hijacked key: accepted.
 - The 200-watch cap on a key is soft, without a lock: two concurrent creates may overshoot by one.
 - No FK on `audit_log.api_key_id`: the purge deletes keys and the audit log is append-only.

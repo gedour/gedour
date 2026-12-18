@@ -25,7 +25,7 @@ import (
 	"github.com/gedour/gedour/pkg/route"
 )
 
-var manageTools = []string{"get_filter_reference", "list_channels", "list_credentials", "create_watch", "update_watch", "create_rule", "update_rule"}
+var manageTools = []string{"get_filter_reference", "list_channels", "list_credentials", "create_watch", "update_watch", "delete_watch", "create_rule", "update_rule"}
 
 // manage calls a tool with a fresh key: the burst of 6 is per key, and most of these tests are not about it.
 func (m *mcpApp) manage(t *testing.T, u apiUser, name string, args map[string]any) toolResult {
@@ -95,7 +95,7 @@ func walkNames(v any, visit func(key string, val any)) {
 	}
 }
 
-// 007-AC23, 007-AC25, 007-AC39: each scope's tools in the table's order; no url or host input anywhere, config only where it must be; no delete or share tool at any scope.
+// 007-AC23, 007-AC25, 007-AC39: each scope's tools in the table's order; no url or host input anywhere, config only where it must be; no rule delete or share tool at any scope.
 // 009-AC11: no description names a share.
 // 016-AC1: list_credentials is the one credential tool, manage only; read and write keys get -32602.
 func TestMCPManageCatalog(t *testing.T) {
@@ -122,7 +122,7 @@ func TestMCPManageCatalog(t *testing.T) {
 					t.Errorf("%s names a share: %s", tool.Name, tool.Description)
 				}
 				for _, bad := range []string{"delete", "share", "credential", "script", "preview", "key"} {
-					if strings.Contains(tool.Name, bad) && tool.Name != "list_credentials" {
+					if strings.Contains(tool.Name, bad) && tool.Name != "list_credentials" && tool.Name != "delete_watch" {
 						t.Errorf("%s exists", tool.Name)
 					}
 				}
@@ -182,6 +182,7 @@ func TestMCPManageCatalog(t *testing.T) {
 			"list_credentials":     {},
 			"create_watch":         sampleWatches[0],
 			"update_watch":         {"id": w.ID, "paused": true},
+			"delete_watch":         {"id": w.ID},
 			"create_rule":          {"name": "r"},
 			"update_rule":          {"id": w.ID, "enabled": false},
 		} {
@@ -981,13 +982,20 @@ func TestMCPManageAuditCapBudget(t *testing.T) {
 			t.Errorf("%s: %d rows", action, n)
 		}
 	}
-	// A burst mixed with run_watch: two more spend the 6, then each of the five refuses, and nothing ran.
-	idOf(m.tool(t, key, "run_watch", map[string]any{"id": sessionWatch(t, m, alice)}, nil))
-	idOf(m.tool(t, key, "update_rule", map[string]any{"id": r, "enabled": true}, nil))
+	// A burst mixed with run_watch: two more spend the 6, then each of the six refuses, and nothing ran.
+	dw := sessionWatch(t, m, alice)
+	idOf(m.tool(t, key, "run_watch", map[string]any{"id": dw}, nil))
+	if res := m.tool(t, key, "delete_watch", map[string]any{"id": dw}, nil); res.IsError {
+		t.Fatalf("delete_watch: %+v", res)
+	}
+	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'watch.deleted' AND target_id = $1 AND api_key_id = $2`, dw, keyID); n != 1 {
+		t.Errorf("watch.deleted: %d rows", n)
+	}
 	rows := m.count(t, `SELECT count(*) FROM audit_log`)
 	for name, args := range map[string]map[string]any{
 		"create_watch": newWatch("over", "github_repo", map[string]any{"repo": "a/b"}),
 		"update_watch": {"id": w, "name": "over"},
+		"delete_watch": {"id": w},
 		"create_rule":  {"name": "over"},
 		"update_rule":  {"id": r, "name": "over"},
 		"run_watch":    {"id": w},
@@ -1017,6 +1025,76 @@ func TestMCPManageAuditCapBudget(t *testing.T) {
 	m.mustCall(t, alice, http.MethodPost, "/api/v1/watches", over, http.StatusCreated, nil)
 	if res := m.manage(t, alice, "update_watch", map[string]any{"id": w, "name": "still editable"}); res.IsError {
 		t.Fatalf("%+v", res)
+	}
+}
+
+func TestMCPDeleteWatch(t *testing.T) {
+	m := newMCPApp(t)
+	alice, bob := m.user(t, "alice"), m.user(t, "bob")
+	var wa, wb, custom, bobW watchJSON
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/watches", sampleWatches[0], http.StatusCreated, &wa)
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/watches", sampleWatches[1], http.StatusCreated, &wb)
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("custom", "github_repo", map[string]any{"repo": "a/b", "api_url": "https://ghe.example/api/v3"}), http.StatusCreated, &custom)
+	m.mustCall(t, bob, http.MethodPost, "/api/v1/watches", sampleWatches[0], http.StatusCreated, &bobW)
+	m.inboxEvent(t, alice.id, wa.ID, "e1", map[string]any{"title": "t"})
+	m.exec(t, `INSERT INTO watch_states (watch_id, state, state_hash) VALUES ($1, '{}', 'h')`, wa.ID)
+	var singleRule, multiRule, allRule struct{ ID string }
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/rules", map[string]any{"name": "only wa", "watch_ids": []string{wa.ID}}, http.StatusCreated, &singleRule)
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/rules", map[string]any{"name": "both", "watch_ids": []string{wa.ID, wb.ID}}, http.StatusCreated, &multiRule)
+	m.mustCall(t, alice, http.MethodPost, "/api/v1/rules", map[string]any{"name": "all"}, http.StatusCreated, &allRule)
+
+	key, keyID := m.key(t, alice.id, "manage", "")
+	// Another user's watch, an unknown UUID, and a non-UUID all refuse without changing anything.
+	for _, tt := range []struct {
+		name, id, want string
+	}{
+		{"other user", bobW.ID, "watch not found"},
+		{"unknown", "00000000-0000-4000-8000-000000000000", "watch not found"},
+		{"non-UUID", "not-a-uuid", "path.id"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if res := m.tool(t, key, "delete_watch", map[string]any{"id": tt.id}, nil); !res.IsError || !strings.Contains(res.text(), tt.want) {
+				t.Fatalf("%+v", res)
+			}
+		})
+	}
+	if n := m.count(t, `SELECT count(*) FROM watches WHERE id = $1`, bobW.ID); n != 1 {
+		t.Fatalf("bob's watch was touched")
+	}
+
+	// Deleting own watch removes it with its events, inbox items, states and single-watch rules, and audits with the key.
+	res := m.tool(t, key, "delete_watch", map[string]any{"id": wa.ID}, nil)
+	if res.IsError || res.data(t) != nil {
+		t.Fatalf("delete_watch: %+v", res)
+	}
+	for _, check := range []struct{ label, sql, arg string }{
+		{"watch", `SELECT count(*) FROM watches WHERE id = $1`, wa.ID},
+		{"events", `SELECT count(*) FROM events WHERE watch_id = $1`, wa.ID},
+		{"inbox", `SELECT count(*) FROM inbox_items WHERE user_id = $1`, alice.id},
+		{"states", `SELECT count(*) FROM watch_states WHERE watch_id = $1`, wa.ID},
+		{"single rule", `SELECT count(*) FROM rules WHERE id = $1`, singleRule.ID},
+	} {
+		if n := m.count(t, check.sql, check.arg); n != 0 {
+			t.Errorf("%s left %d rows", check.label, n)
+		}
+	}
+	if n := m.count(t, `SELECT count(*) FROM rules WHERE id IN ($1, $2)`, multiRule.ID, allRule.ID); n != 2 {
+		t.Errorf("kept rules: %d, want 2", n)
+	}
+	if n := m.count(t, `SELECT count(*) FROM audit_log WHERE action = 'watch.deleted' AND target_id = $1 AND api_key_id = $2`, wa.ID, keyID); n != 1 {
+		t.Errorf("audit rows: %d, want 1", n)
+	}
+	// A second delete gets 404.
+	if res := m.tool(t, key, "delete_watch", map[string]any{"id": wa.ID}, nil); !res.IsError || !strings.Contains(res.text(), "watch not found") {
+		t.Fatalf("second delete: %+v", res)
+	}
+
+	// Deleting the sole watch on a custom host removes that host from the owner's known hosts.
+	if res := m.manage(t, alice, "delete_watch", map[string]any{"id": custom.ID}); res.IsError {
+		t.Fatalf("delete custom: %+v", res)
+	}
+	if res := m.manage(t, alice, "create_watch", newWatch("again", "github_repo", map[string]any{"repo": "c/d", "api_url": "https://ghe.example/api/v3"})); !res.IsError || !strings.Contains(res.text(), "known") {
+		t.Fatalf("custom host still accepted after delete: %+v", res)
 	}
 }
 

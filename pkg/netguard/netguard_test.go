@@ -2,6 +2,8 @@ package netguard
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -165,6 +167,40 @@ func TestClientResponseHeaderTimeout(t *testing.T) {
 		tr, ok := g.Client(Options{Timeout: tt.timeout}).Transport.(*http.Transport)
 		if !ok || tr.ResponseHeaderTimeout != tt.want {
 			t.Errorf("timeout %s: ResponseHeaderTimeout %v, want %s", tt.timeout, tr.ResponseHeaderTimeout, tt.want)
+		}
+	}
+}
+
+func TestClientHTTP1Only(t *testing.T) {
+	var gotProto int
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotProto = r.ProtoMajor
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	g, _ := New([]string{"127.0.0.0/8"})
+
+	for _, tt := range []struct {
+		http1Only bool
+		wantProto int
+	}{
+		{false, 2},
+		{true, 1},
+	} {
+		gotProto = 0
+		c := g.Client(Options{Timeout: 5 * time.Second, HTTP1Only: tt.http1Only})
+		tr := c.Transport.(*http.Transport)
+		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+		if _, err := get(t, c, srv.URL, nil); err != nil {
+			t.Fatalf("http1Only=%t: %v", tt.http1Only, err)
+		}
+		if gotProto != tt.wantProto {
+			t.Errorf("http1Only=%t: negotiated HTTP/%d, want HTTP/%d", tt.http1Only, gotProto, tt.wantProto)
 		}
 	}
 }

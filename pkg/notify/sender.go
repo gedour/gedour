@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,9 +14,11 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -125,9 +128,12 @@ type Channel struct {
 
 // Sender sends deliveries. Client must be a netguard client that follows no redirect.
 type Sender struct {
-	Client      *http.Client
-	UserAgent   string
-	TelegramURL string
+	Client *http.Client
+	// TelegramClient sends Telegram requests over HTTP/1.1 (Telegram's edge can stall HTTP/2 stream 1
+	// after posting sendMessage without sending response headers); falls back to Client when nil.
+	TelegramClient *http.Client
+	UserAgent      string
+	TelegramURL    string
 	// TelegramTimeout bounds one asynchronous Telegram send; TelegramTimeout (the package default) when zero.
 	TelegramTimeout time.Duration
 	Mailer          *Mailer // nil: email is not configured
@@ -170,6 +176,13 @@ func (s *Sender) telegramTimeout(test bool) time.Duration {
 		return min(t, TelegramTestTimeout)
 	}
 	return t
+}
+
+func (s *Sender) telegramClient() *http.Client {
+	if s.TelegramClient != nil {
+		return s.TelegramClient
+	}
+	return s.Client
 }
 
 func (s *Sender) now() time.Time {
@@ -220,12 +233,52 @@ func (s *Sender) Send(ctx context.Context, ch Channel, d Delivery) error {
 	return fmt.Errorf("unknown channel type %q", ch.Type)
 }
 
-// post sends body and returns the status and the first bytes of the answer. label names the
+// post sends body with s.Client and returns the status and the first bytes of the answer. label names the
 // destination in errors in place of the URL.
 func (s *Sender) post(ctx context.Context, timeout time.Duration, label, target string, body []byte, hdr http.Header) (int, []byte, error) {
+	return s.postWith(ctx, s.Client, timeout, label, target, body, hdr)
+}
+
+func (s *Sender) postWith(ctx context.Context, client *http.Client, timeout time.Duration, label, target string, body []byte, hdr http.Header) (int, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	var (
+		mu                                  sync.Mutex
+		proto                               string
+		reused, wroteRequest, gotFirstBytes bool
+	)
+	trace := &httptrace.ClientTrace{
+		TLSHandshakeDone: func(cs tls.ConnectionState, err error) {
+			if err == nil {
+				mu.Lock()
+				proto = cs.NegotiatedProtocol
+				mu.Unlock()
+			}
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			mu.Lock()
+			reused = info.Reused
+			if proto == "" {
+				if tc, ok := info.Conn.(interface{ ConnectionState() tls.ConnectionState }); ok {
+					proto = tc.ConnectionState().NegotiatedProtocol
+				}
+			}
+			mu.Unlock()
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				mu.Lock()
+				wroteRequest = true
+				mu.Unlock()
+			}
+		},
+		GotFirstResponseByte: func() {
+			mu.Lock()
+			gotFirstBytes = true
+			mu.Unlock()
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s: invalid URL", label)
 	}
@@ -234,11 +287,20 @@ func (s *Sender) post(ctx context.Context, timeout time.Duration, label, target 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("User-Agent", s.UserAgent)
-	resp, err := s.Client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
+		}
+		mu.Lock()
+		p, r, w, fb := proto, reused, wroteRequest, gotFirstBytes
+		mu.Unlock()
+		if p != "" || r || w || fb {
+			if p == "" {
+				p = "http/1.1"
+			}
+			return 0, nil, fmt.Errorf("%s: %w (proto=%s reused=%t wrote=%t first_byte=%t)", label, err, p, r, w, fb)
 		}
 		return 0, nil, fmt.Errorf("%s: %w", label, err)
 	}
@@ -340,7 +402,7 @@ func (s *Sender) telegram(ctx context.Context, c TelegramConfig, token, text str
 	}
 	// The token is in the path: label stands in for the URL in every error.
 	const label = "telegram"
-	code, head, err := s.post(ctx, s.telegramTimeout(test), label, strings.TrimRight(s.TelegramURL, "/")+"/bot"+token+"/sendMessage", body, http.Header{})
+	code, head, err := s.postWith(ctx, s.telegramClient(), s.telegramTimeout(test), label, strings.TrimRight(s.TelegramURL, "/")+"/bot"+token+"/sendMessage", body, http.Header{})
 	if err != nil {
 		return err
 	}

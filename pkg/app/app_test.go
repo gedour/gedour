@@ -228,18 +228,24 @@ func TestNewSender(t *testing.T) {
 			t.Errorf("encryption key %q: want an error", bad)
 		}
 	}
-	// The client and transport header bounds cap every send: below TelegramTimeout they cut Telegram's own.
-	if s.TelegramTimeout != notify.TelegramTimeout || s.Client.Timeout < notify.TelegramTimeout {
-		t.Fatalf("default telegram timeout %s / client timeout %s, want >= %s", s.TelegramTimeout, s.Client.Timeout, notify.TelegramTimeout)
+	// Client keeps SendTimeout + HTTP/2 for other channels; TelegramClient is HTTP/1.1-only with TelegramTimeout.
+	if s.Client.Timeout != notify.SendTimeout {
+		t.Fatalf("client timeout %s, want %s", s.Client.Timeout, notify.SendTimeout)
 	}
-	if tr, ok := s.Client.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout < notify.TelegramTimeout {
-		t.Fatalf("transport ResponseHeaderTimeout below TelegramTimeout %s", notify.TelegramTimeout)
+	if tr, ok := s.Client.Transport.(*http.Transport); !ok || !tr.ForceAttemptHTTP2 {
+		t.Fatalf("default client transport must keep HTTP/2 enabled")
+	}
+	if s.TelegramClient == nil || s.TelegramTimeout != notify.TelegramTimeout || s.TelegramClient.Timeout < notify.TelegramTimeout {
+		t.Fatalf("default telegram timeout %s / client %v, want >= %s", s.TelegramTimeout, s.TelegramClient, notify.TelegramTimeout)
+	}
+	if tr, ok := s.TelegramClient.Transport.(*http.Transport); !ok || tr.ResponseHeaderTimeout < notify.TelegramTimeout || tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 {
+		t.Fatalf("telegram transport must be HTTP/1.1-only with ResponseHeaderTimeout >= %s", notify.TelegramTimeout)
 	}
 	for _, tt := range []struct {
-		cfg, wantTG, wantClient time.Duration
+		cfg, wantTG time.Duration
 	}{
-		{3 * time.Minute, 3 * time.Minute, 3 * time.Minute},
-		{5 * time.Second, 5 * time.Second, notify.SendTimeout},
+		{3 * time.Minute, 3 * time.Minute},
+		{5 * time.Second, 5 * time.Second},
 	} {
 		c := cfg
 		c.TelegramTimeout = tt.cfg
@@ -247,9 +253,9 @@ func TestNewSender(t *testing.T) {
 		if err != nil {
 			t.Fatalf("telegram timeout %s: %v", tt.cfg, err)
 		}
-		tr, _ := cs.Client.Transport.(*http.Transport)
-		if cs.TelegramTimeout != tt.wantTG || cs.Client.Timeout != tt.wantClient || tr.ResponseHeaderTimeout < tt.wantClient {
-			t.Errorf("cfg %s: tg=%s client=%s header=%s", tt.cfg, cs.TelegramTimeout, cs.Client.Timeout, tr.ResponseHeaderTimeout)
+		tr, _ := cs.TelegramClient.Transport.(*http.Transport)
+		if cs.Client.Timeout != notify.SendTimeout || cs.TelegramTimeout != tt.wantTG || cs.TelegramClient.Timeout != tt.wantTG || tr.ResponseHeaderTimeout < tt.wantTG || tr.ForceAttemptHTTP2 {
+			t.Errorf("cfg %s: client=%s tg=%s tgClient=%s header=%s h2=%t", tt.cfg, cs.Client.Timeout, cs.TelegramTimeout, cs.TelegramClient.Timeout, tr.ResponseHeaderTimeout, tr.ForceAttemptHTTP2)
 		}
 	}
 	for _, tt := range []struct{ role, public, sub string }{

@@ -599,3 +599,57 @@ func TestSendTimeoutPerChannel(t *testing.T) {
 		check("tg.test", tt.wantTest)
 	}
 }
+
+func TestTelegramClientAndTraceOnTimeout(t *testing.T) {
+	// Telegram uses TelegramClient when set; other channels keep Client.
+	tgRT := &deadlineRT{left: map[string]time.Duration{}}
+	otherRT := &deadlineRT{left: map[string]time.Duration{}}
+	s := &Sender{
+		Client:         &http.Client{Transport: otherRT},
+		TelegramClient: &http.Client{Transport: tgRT},
+		UserAgent:      "gedour/test",
+		TelegramURL:    "https://tg.test",
+	}
+	tg, _ := json.Marshal(TelegramConfig{ChatID: "-1001"})
+	wh, _ := json.Marshal(WebhookConfig{URL: "https://hook.test/x"})
+	if err := s.Send(context.Background(), Channel{Type: TypeTelegram, Config: tg, Secret: "1:tok"}, sample); err != nil {
+		t.Fatalf("telegram: %v", err)
+	}
+	if err := s.Send(context.Background(), Channel{Type: TypeWebhook, Config: wh, Secret: "k"}, sample); err != nil {
+		t.Fatalf("webhook: %v", err)
+	}
+	if _, ok := tgRT.left["tg.test"]; !ok || len(otherRT.left) != 1 || otherRT.left["hook.test"] == 0 {
+		t.Fatalf("wrong client used: tg=%v other=%v", tgRT.left, otherRT.left)
+	}
+
+	// A server that reads the request and stalls without sending response headers yields wrote=true first_byte=false.
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-release
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+	const secretToken = "999:super-secret-token"
+	g, _ := netguard.New([]string{"127.0.0.0/8"})
+	stalled := &Sender{
+		TelegramClient:  g.Client(netguard.Options{Timeout: 5 * time.Second, HTTPHosts: []string{"127.0.0.1"}, NoRedirects: true, HTTP1Only: true}),
+		TelegramURL:     srv.URL,
+		TelegramTimeout: 150 * time.Millisecond,
+		UserAgent:       "gedour/test",
+	}
+	err := stalled.Send(context.Background(), Channel{Type: TypeTelegram, Config: tg, Secret: secretToken}, sample)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want DeadlineExceeded, got %v", err)
+	}
+	for _, want := range []string{"proto=http/1.1", "reused=false", "wrote=true", "first_byte=false"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q missing %q", err.Error(), want)
+		}
+	}
+	if strings.Contains(err.Error(), secretToken) {
+		t.Errorf("error leaked bot token: %q", err.Error())
+	}
+}

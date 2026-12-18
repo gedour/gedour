@@ -5,6 +5,7 @@
 package netguard
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -104,6 +105,8 @@ type Options struct {
 	StripOnCrossHost []string
 	// NoRedirects hands a 3xx back to the caller instead of following it.
 	NoRedirects bool
+	// HTTP1Only disables HTTP/2 ALPN negotiation (for upstreams whose HTTP/2 edge stalls stream 1).
+	HTTP1Only bool
 }
 
 // Client returns an HTTP client whose every connection goes through the guard.
@@ -113,13 +116,17 @@ func (g *Guard) Client(o Options) *http.Client {
 		// No proxy: a proxy would make the dial check see the proxy, not the destination.
 		Proxy:               nil,
 		DialContext:         dialer.DialContext,
-		ForceAttemptHTTP2:   true,
+		ForceAttemptHTTP2:   !o.HTTP1Only,
 		MaxIdleConns:        50,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 		// Keep at least 30 s, and never below the client timeout (a slow Telegram send waits longer).
 		ResponseHeaderTimeout: max(30*time.Second, o.Timeout),
 		ExpectContinueTimeout: time.Second,
+	}
+	if o.HTTP1Only {
+		// Non-nil empty TLSNextProto prevents net/http from upgrading TLS connections to HTTP/2.
+		tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
 	return &http.Client{
 		Transport: tr,

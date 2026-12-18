@@ -191,8 +191,9 @@ func newSender(cfg config.Config, guard *netguard.Guard, build server.BuildInfo)
 		tgTimeout = notify.TelegramTimeout
 	}
 	s := &notify.Sender{
-		// The longest per-send bound: post sets each channel's own.
-		Client:          guard.Client(netguard.Options{Timeout: max(notify.SendTimeout, tgTimeout), HTTPHosts: cfg.AllowHTTPHosts, NoRedirects: true}),
+		Client: guard.Client(netguard.Options{Timeout: notify.SendTimeout, HTTPHosts: cfg.AllowHTTPHosts, NoRedirects: true}),
+		// HTTP/1.1 only: Telegram's edge can stall HTTP/2 stream 1 after posting sendMessage and never send response headers.
+		TelegramClient:  guard.Client(netguard.Options{Timeout: tgTimeout, HTTPHosts: cfg.AllowHTTPHosts, NoRedirects: true, HTTP1Only: true}),
 		UserAgent:       "gedour/" + build.Version,
 		TelegramURL:     cfg.TelegramAPIURL,
 		TelegramTimeout: tgTimeout,

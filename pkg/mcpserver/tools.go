@@ -37,7 +37,7 @@ type row struct {
 }
 
 const (
-	budgetNote = " A burst of 6, then one every 10 s, one budget for run_watch and the manage edits, per replica."
+	budgetNote = " A burst of 6, then one every 10 s, one budget for run_watch and the manage mutations, per replica."
 	filterNote = " Filters run over event and watch: get_filter_reference gives the language, list_watch_events shows real field names."
 )
 
@@ -72,7 +72,9 @@ var rows = []row{
 	{name: "create_watch", op: "create-watch", scope: scopeManage, openWorld: true, limited: true,
 		desc: "Create a watch. Its api_url, base_url or registry must name, with no path, the kind's default (GitHub kinds api.github.com, GitLab kinds gitlab.com, oci_tags docker.io or ghcr.io), or the host and path of another watch the key's owner owns. credential_id comes from list_credentials: a credential only goes to a target (scheme, host and path) another of the owner's watches sends it to or, when no watch holds it, to the kind's default host; a first use elsewhere goes through the UI. Refused past 200 owned watches." + configNote + budgetNote},
 	{name: "update_watch", op: "update-watch", scope: scopeManage, openWorld: true, limited: true,
-		desc: "Change a watch's name, config, credential, schedule or paused state; pausing is how to stop a watch. A new config must name a known host and path, and a credential, attached or kept through a change of scheme, host or path, follows the credential_id rule, both as in create_watch. An empty credential_id detaches it. Never moves a run ahead of the upstream's rate limit." + configNote + budgetNote},
+		desc: "Change a watch's name, config, credential, schedule or paused state; pause to stop a watch without losing its history. A new config must name a known host and path, and a credential, attached or kept through a change of scheme, host or path, follows the credential_id rule, both as in create_watch. An empty credential_id detaches it. Never moves a run ahead of the upstream's rate limit." + configNote + budgetNote},
+	{name: "delete_watch", op: "delete-watch", scope: scopeManage, limited: true,
+		desc: "Permanently delete a watch, its events, inbox items, observed states, and any routing rule targeting only it. Irreversible; pause with update_watch instead to keep history." + budgetNote},
 	{name: "create_rule", op: "create-rule", scope: scopeManage, limited: true, desc: "Create a routing rule. channel_ids come from list_channels." + filterNote + budgetNote},
 	{name: "update_rule", op: "update-rule", scope: scopeManage, limited: true, desc: "Change a routing rule; disabling is how to stop one." + filterNote + budgetNote},
 }

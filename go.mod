@@ -9,7 +9,7 @@ require (
 	github.com/danielgtaylor/huma/v2 v2.40.0
 	github.com/dlclark/regexp2/v2 v2.13.2
 	github.com/dop251/goja v0.0.0-20261103214539-f5d1d0025744
-	github.com/expr-lang/expr v1.17.8
+	github.com/expr-lang/expr v1.18.2
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0

@@ -20,3 +20,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The postgres major follows the production database; compose.yaml, pkg/testpg and
+      # deploy/k8s/test/postgres.yaml move together in one manual change.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

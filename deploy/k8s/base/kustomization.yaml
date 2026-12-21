@@ -18,7 +18,7 @@ resources:
 
 images:
   - name: ghcr.io/gedour/gedour
-    newTag: v2.4.0
+    newTag: v2.4.1
 
 # Hash-suffixed name: a config change rolls both Deployments.
 configMapGenerator:

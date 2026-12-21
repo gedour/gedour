@@ -1,5 +1,5 @@
 import { CircleAlert, CircleCheck, TriangleAlert, X } from "lucide-react";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ToastContext, type Toast, type ToastTone } from "@/hooks/toast";
 import { cn } from "@/lib/utils";
@@ -27,15 +27,25 @@ const TONES = {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const next = useRef(0);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const dismiss = useCallback((id: number) => setToasts((ts) => ts.filter((t) => t.id !== id)), []);
   const push = useCallback(
     (message: string, tone: ToastTone = "success") => {
       const id = ++next.current;
       setToasts((ts) => [...ts.slice(-3), { id, message, tone }]);
-      setTimeout(() => dismiss(id), TTL_MS);
+      const timer = setTimeout(() => {
+        timers.current.delete(timer);
+        dismiss(id);
+      }, TTL_MS);
+      timers.current.add(timer);
     },
     [dismiss],
   );
+  // A dismiss firing after unmount touches a torn-down DOM (test teardown).
+  useEffect(() => {
+    const pending = timers.current;
+    return () => pending.forEach(clearTimeout);
+  }, []);
   return (
     <ToastContext value={push}>
       {children}

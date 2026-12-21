@@ -32,4 +32,17 @@ describe("toasts", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(screen.queryByText("Saved")).toBeNull();
   });
+
+  it("leaves no timer behind once unmounted", () => {
+    vi.useFakeTimers();
+    const { unmount } = render(
+      <ToastProvider>
+        <Push message="Saved" />
+        <Push message="Again" />
+      </ToastProvider>,
+    );
+    act(() => vi.advanceTimersByTime(1000));
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

@@ -5,7 +5,7 @@ go 1.27.0
 ignore ./web/node_modules
 
 require (
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/danielgtaylor/huma/v2 v2.40.0
 	github.com/dlclark/regexp2/v2 v2.15.0
 	github.com/dop251/goja v0.0.0-20261103214539-f5d1d0025744

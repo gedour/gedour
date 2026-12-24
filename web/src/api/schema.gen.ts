@@ -341,7 +341,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Replace a credential's secret */
+    /** Replace a credential's secret and run its unpaused watches now */
     put: operations["rotate-credential-secret"];
     post?: never;
     delete?: never;
@@ -1279,6 +1279,11 @@ export interface components {
     Credential: {
       /** Format: date-time */
       created_at: string;
+      /**
+       * Format: int64
+       * @description Unpaused watches using this credential whose last run failed
+       */
+      failing_count: number;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
@@ -1286,6 +1291,11 @@ export interface components {
       /** @description Last 4 characters of the secret; empty for secrets under 16 characters */
       last4: string;
       name: string;
+      /**
+       * Format: int64
+       * @description Unpaused watches using this credential that are due, running or held by a rate limit; 0 for a disabled owner
+       */
+      pending_count: number;
       /** Format: date-time */
       updated_at: string;
       /**
@@ -1726,6 +1736,12 @@ export interface components {
     RenamePushDeviceInputBody: {
       name: string;
     };
+    RotateSecretInputBody: {
+      /** @description Write-only, never returned */
+      secret: string;
+      /** @description registry_basic only; absent keeps the stored one */
+      username?: string;
+    };
     Rule: {
       /** @description Channels besides the inbox, which is always on */
       channel_ids: string[] | null;
@@ -1869,10 +1885,6 @@ export interface components {
       size: number;
       /** Format: date-time */
       updated_at: string;
-    };
-    SecretBody: {
-      /** @description Write-only, never returned */
-      secret: string;
     };
     StateSnapshot: {
       /** Format: int64 */
@@ -2829,7 +2841,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["SecretBody"];
+        "application/json": components["schemas"]["RotateSecretInputBody"];
       };
     };
     responses: {

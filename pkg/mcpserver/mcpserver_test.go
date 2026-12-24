@@ -227,7 +227,7 @@ func TestBriefChannels(t *testing.T) {
 	}
 }
 
-// 016-AC2: id, name and kind survive, whatever the REST body grows.
+// 016-AC2, 023-AC14: id, name and kind survive, whatever the REST body grows.
 func TestBriefCredentials(t *testing.T) {
 	data := map[string]any{"items": []any{map[string]any{"id": "i", "name": "n", "kind": "registry_basic", "username": "u", "last4": "abcd", "used_by_count": 1, "new_field": 1}}}
 	briefCredentials(data, nil)

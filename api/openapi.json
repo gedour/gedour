@@ -984,6 +984,11 @@
             "format": "date-time",
             "type": "string"
           },
+          "failing_count": {
+            "description": "Unpaused watches using this credential whose last run failed",
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1003,6 +1008,11 @@
           "name": {
             "type": "string"
           },
+          "pending_count": {
+            "description": "Unpaused watches using this credential that are due, running or held by a rate limit; 0 for a disabled owner",
+            "format": "int64",
+            "type": "integer"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -1021,6 +1031,8 @@
           }
         },
         "required": [
+          "failing_count",
+          "pending_count",
           "id",
           "name",
           "kind",
@@ -2264,6 +2276,26 @@
         ],
         "type": "object"
       },
+      "RotateSecretInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "secret": {
+            "description": "Write-only, never returned",
+            "maxLength": 8192,
+            "minLength": 8,
+            "type": "string"
+          },
+          "username": {
+            "description": "registry_basic only; absent keeps the stored one",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret"
+        ],
+        "type": "object"
+      },
       "Rule": {
         "additionalProperties": false,
         "properties": {
@@ -2686,21 +2718,6 @@
           "channels",
           "created_at",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "SecretBody": {
-        "additionalProperties": false,
-        "properties": {
-          "secret": {
-            "description": "Write-only, never returned",
-            "maxLength": 8192,
-            "minLength": 8,
-            "type": "string"
-          }
-        },
-        "required": [
-          "secret"
         ],
         "type": "object"
       },
@@ -4146,7 +4163,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SecretBody"
+                "$ref": "#/components/schemas/RotateSecretInputBody"
               }
             }
           },
@@ -4174,7 +4191,7 @@
             "description": "Error"
           }
         },
-        "summary": "Replace a credential's secret",
+        "summary": "Replace a credential's secret and run its unpaused watches now",
         "tags": [
           "credentials"
         ]

@@ -1,6 +1,7 @@
 package watch
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -16,9 +17,16 @@ import (
 	"github.com/gedour/gedour/pkg/secret"
 )
 
-// Credential is a stored secret's metadata. It has no field for the secret itself, so neither the API
-// nor the audit log (which records this type) can carry it. 001-AC6.
+// Credential is a stored credential as the API returns it: its metadata and how its watches are doing.
 type Credential struct {
+	CredentialSpec
+	FailingCount int `json:"failing_count" doc:"Unpaused watches using this credential whose last run failed"`
+	PendingCount int `json:"pending_count" doc:"Unpaused watches using this credential that are due, running or held by a rate limit; 0 for a disabled owner"`
+}
+
+// CredentialSpec is a stored secret's metadata. It has no field for the secret itself, so neither the API
+// nor the audit log (which records this type) can carry it. 001-AC6.
+type CredentialSpec struct {
 	ID          string    `json:"id" format:"uuid"`
 	Name        string    `json:"name"`
 	Kind        string    `json:"kind" enum:"github_token,gitlab_token,registry_basic"`
@@ -43,10 +51,6 @@ type listCredentialsOutput struct {
 	}
 }
 
-type secretBody struct {
-	Secret string `json:"secret" minLength:"8" maxLength:"8192" doc:"Write-only, never returned"`
-}
-
 type createCredentialInput struct {
 	Body struct {
 		Name     string `json:"name" minLength:"1" maxLength:"200"`
@@ -58,13 +62,20 @@ type createCredentialInput struct {
 
 type rotateSecretInput struct {
 	ID   string `path:"id" format:"uuid"`
-	Body secretBody
+	Body struct {
+		Secret   string  `json:"secret" minLength:"8" maxLength:"8192" doc:"Write-only, never returned"`
+		Username *string `json:"username,omitempty" maxLength:"256" doc:"registry_basic only; absent keeps the stored one"`
+	}
 }
 
 //nolint:gosec // G101 false positive: a query, not a credential
 const credentialSelect = `SELECT c.id::text, c.name, c.kind, c.username, c.last4, c.created_at, c.updated_at,
-		(SELECT count(*) FROM watches w WHERE w.credential_id = c.id)
-	FROM credentials c WHERE c.owner_id = @owner`
+		n.used, n.failing, CASE WHEN EXISTS (SELECT 1 FROM users u WHERE u.id = c.owner_id AND u.disabled_at IS NULL) THEN n.pending ELSE 0 END
+	FROM credentials c CROSS JOIN LATERAL (SELECT count(*) AS used,
+			count(*) FILTER (WHERE NOT w.paused AND w.last_status = 'error') AS failing,
+			count(*) FILTER (WHERE NOT w.paused AND (w.next_run_at <= now() OR w.leased_until > now() OR w.last_status = 'rate_limited')) AS pending
+		FROM watches w WHERE w.credential_id = c.id) n
+	WHERE c.owner_id = @owner`
 
 // last4 shows a hint of long secrets only: 4 characters of a short password give too much away.
 func last4(s string) string {
@@ -103,7 +114,7 @@ func ownCredential(ctx context.Context, q querier, owner, id, lock string) (Cred
 func scanCredentials(rows pgx.Rows) ([]Credential, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Credential, error) {
 		var c Credential
-		err := r.Scan(&c.ID, &c.Name, &c.Kind, &c.Username, &c.Last4, &c.CreatedAt, &c.UpdatedAt, &c.UsedByCount)
+		err := r.Scan(&c.ID, &c.Name, &c.Kind, &c.Username, &c.Last4, &c.CreatedAt, &c.UpdatedAt, &c.UsedByCount, &c.FailingCount, &c.PendingCount)
 		return c, err
 	})
 }
@@ -134,7 +145,7 @@ func (s *Service) registerCredentials(api huma.API) {
 	}, s.createCredential)
 	huma.Register(api, huma.Operation{
 		OperationID: "rotate-credential-secret", Method: http.MethodPut, Path: "/api/v1/credentials/{id}/secret",
-		Summary: "Replace a credential's secret", Tags: tags,
+		Summary: "Replace a credential's secret and run its unpaused watches now", Tags: tags,
 	}, s.rotateSecret)
 	huma.Register(api, huma.Operation{
 		OperationID: "delete-credential", Method: http.MethodDelete, Path: "/api/v1/credentials/{id}",
@@ -167,6 +178,21 @@ func (s *Service) listCredentials(ctx context.Context, in *listCredentialsInput)
 	return out, nil
 }
 
+const usernameRefused = "only registry_basic credentials have a username"
+
+// usernameError says what is wrong with a trimmed username for kind; empty when it fits.
+func usernameError(kind, u string) string {
+	switch {
+	case strings.Contains(u, "\x00"):
+		return "must not hold a NUL byte"
+	case kind == CredRegistryBasic && u == "":
+		return "required for registry_basic"
+	case kind != CredRegistryBasic && u != "":
+		return usernameRefused
+	}
+	return ""
+}
+
 func (s *Service) createCredential(ctx context.Context, in *createCredentialInput) (*credentialOutput, error) {
 	me, err := s.me(ctx)
 	if err != nil {
@@ -179,12 +205,10 @@ func (s *Service) createCredential(ctx context.Context, in *createCredentialInpu
 		errs = append(errs, &huma.ErrorDetail{Location: "body.name", Message: "must not be blank"})
 	}
 	var username *string
-	switch u := strings.TrimSpace(b.Username); {
-	case b.Kind == CredRegistryBasic && u == "":
-		errs = append(errs, &huma.ErrorDetail{Location: "body.username", Message: "required for registry_basic"})
-	case b.Kind != CredRegistryBasic && u != "":
-		errs = append(errs, &huma.ErrorDetail{Location: "body.username", Message: "only registry_basic credentials have a username"})
-	case u != "":
+	u := strings.TrimSpace(b.Username)
+	if msg := usernameError(b.Kind, u); msg != "" {
+		errs = append(errs, &huma.ErrorDetail{Location: "body.username", Message: msg})
+	} else if u != "" {
 		username = &u
 	}
 	if len(errs) > 0 {
@@ -206,7 +230,7 @@ func (s *Service) createCredential(ctx context.Context, in *createCredentialInpu
 		if c, err = ownCredential(ctx, tx, me, id, lockNone); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, audit.Entry{ActorUserID: me, Action: "credential.created", TargetType: "credential", TargetID: id, After: c})
+		return audit.Record(ctx, tx, audit.Entry{ActorUserID: me, Action: "credential.created", TargetType: "credential", TargetID: id, After: c.CredentialSpec})
 	})
 	if err != nil {
 		return nil, s.fail("create-credential", err)
@@ -222,19 +246,40 @@ func (s *Service) rotateSecret(ctx context.Context, in *rotateSecretInput) (*cre
 	ct, nonce := s.box.Seal([]byte(in.Body.Secret), []byte(in.ID))
 	var after Credential
 	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+		// Watches before their credential (AGENTS.md): a transfer, a purge or a key's retarget holds the watch and waits for the credential.
+		rows, err := tx.Query(ctx, `SELECT id::text FROM watches WHERE credential_id = $1 AND owner_id = $2 AND NOT paused ORDER BY watches.id FOR NO KEY UPDATE`, in.ID, me)
+		if err != nil {
+			return err
+		}
+		watches, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
 		before, err := ownCredential(ctx, tx, me, in.ID, lockNoKeyUpd)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE credentials SET secret_ciphertext = $2, secret_nonce = $3, key_version = $4, last4 = $5, updated_at = now()
-			WHERE id = $1`, in.ID, ct, nonce, secret.KeyVersion, last4(in.Body.Secret)); err != nil {
+		username := before.Username
+		if in.Body.Username != nil {
+			u := strings.TrimSpace(*in.Body.Username)
+			if msg := usernameError(before.Kind, u); msg != "" || before.Kind != CredRegistryBasic {
+				return huma.Error400BadRequest("invalid credential", &huma.ErrorDetail{Location: "body.username", Message: cmp.Or(msg, usernameRefused)})
+			}
+			username = &u
+		}
+		if _, err := tx.Exec(ctx, `UPDATE credentials SET secret_ciphertext = $2, secret_nonce = $3, key_version = $4, last4 = $5, username = $6, updated_at = now()
+			WHERE id = $1`, in.ID, ct, nonce, secret.KeyVersion, last4(in.Body.Secret), username); err != nil {
+			return err
+		}
+		// Only the rows locked above: selecting by credential again could wait on a watch attached since, under the credential's lock.
+		if _, err := tx.Exec(ctx, `UPDATE watches SET next_run_at = now() WHERE id = ANY($1)`, watches); err != nil {
 			return err
 		}
 		if after, err = ownCredential(ctx, tx, me, in.ID, lockNone); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.Entry{ActorUserID: me, Action: "credential.secret_rotated", TargetType: "credential", TargetID: in.ID,
-			Before: before, After: after})
+			Before: before.CredentialSpec, After: after.CredentialSpec})
 	})
 	if err != nil {
 		return nil, s.fail("rotate-credential-secret", err)
@@ -271,7 +316,7 @@ func (s *Service) deleteCredential(ctx context.Context, in *idPath) (*struct{}, 
 		if _, err := tx.Exec(ctx, `DELETE FROM credentials WHERE id = $1`, in.ID); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, audit.Entry{ActorUserID: me, Action: "credential.deleted", TargetType: "credential", TargetID: in.ID, Before: before})
+		return audit.Record(ctx, tx, audit.Entry{ActorUserID: me, Action: "credential.deleted", TargetType: "credential", TargetID: in.ID, Before: before.CredentialSpec})
 	})
 	if err != nil {
 		return nil, s.fail("delete-credential", err)

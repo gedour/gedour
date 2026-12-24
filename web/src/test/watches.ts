@@ -31,6 +31,8 @@ export function credential(over: Partial<Credential> = {}): Credential {
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-01T00:00:00Z",
     used_by_count: 0,
+    failing_count: 0,
+    pending_count: 0,
     ...over,
   };
 }

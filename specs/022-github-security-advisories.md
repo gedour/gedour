@@ -1,6 +1,6 @@
 # 022 - GitHub security advisories and a releases box on repository watches
 
-**Status**: in progress
+**Status**: shipped
 **Requested by**: babs
 **Date**: 2026-12-24
 
@@ -191,55 +191,55 @@ real problem, B stays open as a later spec. `github_schedules` stays a kind for 
 
 ## Acceptance criteria
 
-- [ ] **AC1** A `github_repo` watch with `releases` on and `advisories` off makes exactly the requests it made
+- [x] **AC1** A `github_repo` watch with `releases` on and `advisories` off makes exactly the requests it made
   before this spec, and its events and stored state do not change.
-- [ ] **AC2** With `advisories` on, an advisory published between two runs produces one `advisory.published`
+- [x] **AC2** With `advisories` on, an advisory published between two runs produces one `advisory.published`
   with the payload above and `occurred_at` its `published_at`, also when the releases list is unchanged and
   would answer 304 to a conditional request; a second unchanged run emits nothing.
-- [ ] **AC3** A run whose last stored state has no `advisories` key (box just checked after a run with it off,
+- [x] **AC3** A run whose last stored state has no `advisories` key (box just checked after a run with it off,
   or a state stored before this spec) emits no `advisory.published`; checking the box makes the watch due now.
   A box unchecked then checked again with no successful run in between keeps the stored list, and an advisory
   published meanwhile fires. With the box on, a repository with no published advisory stores
   `advisories: []`, and its first advisory published after that fires.
-- [ ] **AC4** An entry whose `state` is not exactly `published` (`draft`, `triage`, `closed`, missing), or that
+- [x] **AC4** An entry whose `state` is not exactly `published` (`draft`, `triage`, `closed`, missing), or that
   has no `ghsa_id` or no `published_at`, produces no event and is not stored, on the first run and on later
   runs. A kept entry with `withdrawn_at` set is stored and fires nothing.
-- [ ] **AC5** An advisory that reappears in the window with a `published_at` older than the oldest stored
+- [x] **AC5** An advisory that reappears in the window with a `published_at` older than the oldest stored
   emits nothing. Two advisories with the same `published_at`, returned in either order, store the same state.
-- [ ] **AC6** A failing advisories call fails the run with no partial state and no events, release events of
+- [x] **AC6** A failing advisories call fails the run with no partial state and no events, release events of
   the same run included.
-- [ ] **AC7** `cvss_score` and `cvss_vector` read v4 when its score is non-null and within 0 to 10 and its vector
+- [x] **AC7** `cvss_score` and `cvss_vector` read v4 when its score is non-null and within 0 to 10 and its vector
   non-empty, else v3 under the same test, else `0` and `""`; a version with a null or out-of-range score, or a
   `0.0` score and a null vector, is not set. An unknown or mixed-case severity reads as empty or lowercase.
-- [ ] **AC8** `payload.cves` holds `cve_id` first, then the other ids of the description, deduplicated, 200 at
+- [x] **AC8** `payload.cves` holds `cve_id` first, then the other ids of the description, deduplicated, 200 at
   most with `cve_id` counted; an advisory with no `cve_id` whose description cites a CVE lists that id; one with
   neither has `cve_id: ""` and `cves: []`. A lower-case `cve_id` is uppercased, an invalid or over-32-byte one
   reads as empty. `body` is cut to 64 KiB as in 004-AC2. `cwes` and `vulnerabilities` are `[]` when upstream
   sends null or nothing; strings over 4 KiB and lists over 200 entries are cut.
-- [ ] **AC9** The filters `event.payload.severity == "critical"`, `"CVE-2026-1234" in event.payload.cves` and
+- [x] **AC9** The filters `event.payload.severity == "critical"`, `"CVE-2026-1234" in event.payload.cves` and
   `event.payload.cvss_score >= 9` are accepted by the rule API and route a matching fixture advisory; the filter
   `event.payload.cvss_score >= 9 || "CVE-2026-1234" in event.payload.cves` routes a release event whose notes
   cite that CVE, without a `rule_eval_failed` log.
-- [ ] **AC10** Release events of the same run keep the `body` and `cves` of their notes: the advisory
+- [x] **AC10** Release events of the same run keep the `body` and `cves` of their notes: the advisory
   payload does not leak into them, and theirs does not overwrite the advisory's.
-- [ ] **AC11** A stored advisory with no CVE id that has one in the next run produces one
+- [x] **AC11** A stored advisory with no CVE id that has one in the next run produces one
   `advisory.cve_assigned` without `occurred_at` and with `cves` starting with the new id; the run after emits
   nothing. A replaced or removed CVE id emits nothing. An advisory new in the run with its CVE id produces
   `advisory.published` only; an edit of the summary or severity alone emits nothing.
-- [ ] **AC12** Telegram, email, Talk and the UI show the summaries above for both events, an empty CVE id or
+- [x] **AC12** Telegram, email, Talk and the UI show the summaries above for both events, an empty CVE id or
   severity left out, with the UI badges and tones above. Telegram, email and Talk show the details above:
   distinct patched versions, 5 at most then "and N more", "Fixed in" omitted when none.
-- [ ] **AC13** With `releases` on (default) and the other boxes as before, a watch makes the requests it made
+- [x] **AC13** With `releases` on (default) and the other boxes as before, a watch makes the requests it made
   before this spec, its stored state keeps today's bytes, and its stored config does not change when saved
   unchanged. A `gitlab_release` state keeps today's bytes too, `"releases":null` included.
-- [ ] **AC14** With `releases` off, the run makes no releases request, emits no release events and stores no
+- [x] **AC14** With `releases` off, the run makes no releases request, emits no release events and stores no
   `releases` key; the API refuses `releases` off with the four other boxes off, with a field error and a 400,
   and keeps `include_prereleases` when `releases` is unchecked.
-- [ ] **AC15** Checking `releases` back makes the watch due now; when the last stored state has no `releases`
+- [x] **AC15** Checking `releases` back makes the watch due now; when the last stored state has no `releases`
   key, that run emits no `release.published` for releases already out, and a release published after it fires. A state stored as
   `"releases":null` before this spec fires `release.published` for the repository's first release, on
   `github_repo` and `gitlab_release`.
-- [ ] **AC16** The form shows the releases box checked on a new watch, after a pasted URL and when editing a
+- [x] **AC16** The form shows the releases box checked on a new watch, after a pasted URL and when editing a
   watch stored without the key (saving leaves the key absent), and the advisories box, each with its fixed
   hint. With releases off or advisories on, the target summary is the bare repository name, and with releases
   off neither the state view nor the current history row says the upstream has no releases (older rows keep

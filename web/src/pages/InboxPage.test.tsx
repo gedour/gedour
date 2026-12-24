@@ -306,6 +306,150 @@ describe("InboxPage", () => {
     expect(disclosure).toHaveAttribute("open");
   });
 
+  // 022-AC16: an advisory shows its named rows first, readable vulnerabilities, and the description collapsed.
+  it("shows an advisory's rows and collapses its description", async () => {
+    inboxServer([
+      inboxItem(1, {
+        event: {
+          id: 1,
+          type: "advisory.published",
+          occurred_at: yesterday(),
+          observed_at: yesterday(),
+          payload: {
+            ghsa_id: "GHSA-a",
+            cve_id: "CVE-2026-1234",
+            summary: "RCE in the parser",
+            severity: "critical",
+            cvss_score: 9.8,
+            cvss_vector: "CVSS:3.1/AV:N",
+            cwes: ["CWE-502", "CWE-20"],
+            vulnerabilities: [
+              {
+                package: "example.com/app",
+                ecosystem: "go",
+                vulnerable: "< 1.2.3",
+                patched: "1.2.3",
+              },
+              { package: "example.com/cli", ecosystem: "go", vulnerable: "< 2.0.0", patched: "" },
+            ],
+            body: "Session data is decoded unsafely.",
+            cves: ["CVE-2026-1234"],
+          },
+        },
+      }),
+    ]);
+    renderApp("/inbox");
+    await userEvent.click(await screen.findByRole("button", { name: /Advisory GHSA-a/ }));
+    const panel = screen.getByRole("complementary", {
+      name: "Advisory GHSA-a (CVE-2026-1234, critical)",
+    });
+    const details = within(panel).getByRole("region", { name: "Details" });
+    const names = within(details)
+      .getAllByRole("term")
+      .map((t) => t.textContent);
+    expect(names).toEqual([
+      "summary",
+      "severity",
+      "cve_id",
+      "cvss_score",
+      "cvss_vector",
+      "cwes",
+      "vulnerabilities",
+      "ghsa_id",
+      "cves",
+    ]);
+    expect(details).toHaveTextContent("cvss_score9.8");
+    expect(details).toHaveTextContent("cwesCWE-502, CWE-20");
+    expect(details).toHaveTextContent(
+      "example.com/app (go): < 1.2.3, patched in 1.2.3 example.com/cli (go): < 2.0.0, no patch",
+    );
+    expect(details).not.toHaveTextContent("{");
+    expect(details).not.toHaveTextContent("Session data");
+    const disclosure = within(panel).getByText("Description").closest("details");
+    expect(disclosure).not.toHaveAttribute("open");
+    expect(disclosure).toHaveTextContent("Session data is decoded unsafely.");
+    expect(within(panel).queryByText("Release notes")).not.toBeInTheDocument();
+  });
+
+  // 022-AC16: a description opened on one advisory starts closed on the next; a row without a package reads its range.
+  it("resets the description when another advisory is selected", async () => {
+    const advisory = (id: number, vulnerabilities: unknown[]) =>
+      inboxItem(id, {
+        event: {
+          id,
+          type: "advisory.published",
+          occurred_at: yesterday(),
+          observed_at: yesterday(),
+          payload: {
+            ghsa_id: `GHSA-${id}`,
+            cve_id: "",
+            severity: "",
+            summary: `S${id}`,
+            cvss_score: 0,
+            cvss_vector: "",
+            cwes: [],
+            vulnerabilities,
+            body: `Description ${id}`,
+            cves: [],
+          },
+        },
+      });
+    inboxServer([
+      advisory(1, []),
+      advisory(2, [
+        { package: "", ecosystem: "", vulnerable: "< 2", patched: "2" },
+        { package: "", ecosystem: "npm", vulnerable: "", patched: "" },
+      ]),
+    ]);
+    renderApp("/inbox");
+    await userEvent.click(await screen.findByRole("button", { name: /Advisory GHSA-1/ }));
+    let panel = screen.getByRole("complementary", { name: "Advisory GHSA-1" });
+    await userEvent.click(within(panel).getByText("Description"));
+    expect(within(panel).getByText("Description").closest("details")).toHaveAttribute("open");
+    await userEvent.click(screen.getByRole("button", { name: /Advisory GHSA-2/ }));
+    panel = await screen.findByRole("complementary", { name: "Advisory GHSA-2" });
+    const disclosure = within(panel).getByText("Description").closest("details");
+    expect(disclosure).toHaveTextContent("Description 2");
+    expect(disclosure).not.toHaveAttribute("open");
+    const cell = within(panel).getByText(/patched in 2/);
+    expect(cell.textContent?.split("\n")).toEqual(["< 2, patched in 2", "(npm): no patch"]);
+  });
+
+  // 022-AC16: an unscored advisory hides the CVSS rows, and an empty CWE list.
+  it("hides the CVSS rows of an unscored advisory", async () => {
+    inboxServer([
+      inboxItem(1, {
+        event: {
+          id: 1,
+          type: "advisory.cve_assigned",
+          occurred_at: null,
+          observed_at: yesterday(),
+          payload: {
+            ghsa_id: "GHSA-a",
+            cve_id: "CVE-2026-1",
+            summary: "S",
+            severity: "low",
+            cvss_score: 0,
+            cvss_vector: "",
+            cwes: [],
+            vulnerabilities: [],
+            body: "",
+            cves: ["CVE-2026-1"],
+          },
+        },
+      }),
+    ]);
+    renderApp("/inbox");
+    await userEvent.click(await screen.findByRole("button", { name: /assigned to advisory/ }));
+    const details = within(
+      screen.getByRole("complementary", { name: "CVE-2026-1 assigned to advisory GHSA-a" }),
+    ).getByRole("region", { name: "Details" });
+    expect(details).not.toHaveTextContent("cvss");
+    expect(details).not.toHaveTextContent("cwes");
+    expect(details).not.toHaveTextContent("vulnerabilities");
+    expect(details).toHaveTextContent("summaryS");
+  });
+
   // 004-AC4: nothing to show for a release without notes or ids.
   it("leaves out empty notes and an empty id list", async () => {
     inboxServer([

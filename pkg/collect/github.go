@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,13 @@ type Release struct {
 	URL         string     `json:"url"`
 }
 
+// Advisory is one published security advisory of a GitHub repository; the rest of it only reaches the run's events.
+type Advisory struct {
+	GHSAID      string    `json:"ghsa_id"`
+	PublishedAt time.Time `json:"published_at"`
+	CVEID       string    `json:"cve_id"`
+}
+
 // ReleaseState is the normalized state of a release watch, newest first.
 type ReleaseState struct {
 	Releases []Release `json:"releases"`
@@ -35,12 +43,14 @@ type ReleaseState struct {
 	Issues      *[]int `json:"issues,omitempty"`
 	PRs         *[]int `json:"prs,omitempty"`
 	Discussions *[]int `json:"discussions,omitempty"`
+	// Advisories listed while the advisories box is on, newest first; nil is a baseline like Issues.
+	Advisories *[]Advisory `json:"advisories,omitempty"`
 	// Notes by tag: out of the JSON, so an edit of the notes alone changes neither the stored state nor its hash.
 	Notes map[string]string `json:"-"`
 }
 
 const (
-	// MaxNotes caps payload.body of a release event.
+	// MaxNotes caps payload.body of a release or advisory event.
 	MaxNotes = 64 << 10
 	maxCVEs  = 200
 	// maxCVELen drops longer matches: no real id is that long, and it would escape every size bound.
@@ -82,8 +92,8 @@ func WithNotes(events []Event, notes map[string]string) {
 		return
 	}
 	for _, e := range events {
-		// An item's subject is its number, which a tag may equal.
-		if e.Type != "issue.opened" && e.Type != "pr.opened" && e.Type != "discussion.opened" {
+		// An item's subject is its number, which a tag may equal; an advisory carries its own body and cves (022-AC10).
+		if e.Type != "issue.opened" && e.Type != "pr.opened" && e.Type != "discussion.opened" && !strings.HasPrefix(e.Type, "advisory.") {
 			e.Payload["body"], e.Payload["cves"] = parseNotes(notes[e.Subject])
 		}
 	}
@@ -115,6 +125,34 @@ func WithItems(events []Event, items map[int]Event) []Event {
 	return out
 }
 
+// advisoryListed and cveListed are Diff's placeholders for a new advisory and for a stored one given a CVE id:
+// the stored states hold ids, dates and CVE ids only.
+const (
+	advisoryListed = "advisory.listed"
+	cveListed      = "advisory.cve_listed"
+)
+
+// WithAdvisories turns Diff's placeholders into the run's advisory.published and advisory.cve_assigned events.
+// Call it before WithNotes.
+func WithAdvisories(events []Event, run map[string]Event) []Event {
+	out := events[:0]
+	for _, e := range events {
+		if e.Type == advisoryListed || e.Type == cveListed {
+			a, ok := run[e.Subject]
+			if !ok {
+				continue
+			}
+			if e.Type == cveListed {
+				// No occurred_at: published_at would date the assignment weeks back.
+				a = Event{Type: "advisory.cve_assigned", Subject: a.Subject, Payload: a.Payload}
+			}
+			e = a
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 func githubHeaders(cred *Credential) http.Header {
 	h := http.Header{"Accept": {"application/vnd.github+json"}, "X-Github-Api-Version": {"2022-11-28"}}
 	if cred != nil {
@@ -126,7 +164,7 @@ func githubHeaders(cred *Credential) http.Header {
 func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConfig, cred *Credential) (ReleaseState, error) {
 	h := githubHeaders(cred)
 	items := cfg.NewIssues || cfg.NewPRs
-	boxed := items || cfg.NewDiscussions
+	boxed := items || cfg.NewDiscussions || cfg.Advisories
 	// The first page is enough: the newest 50 cover any realistic gap between two runs.
 	u := fmt.Sprintf("%s/repos/%s/releases?per_page=50", cfg.APIURL, cfg.Repo)
 	// A 304 ends the whole run with no state: with a box on it would skip the other lists, so all are read in full.
@@ -167,8 +205,223 @@ func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConf
 		s.Discussions = &nums
 		maps.Copy(opened, listed)
 	}
-	f.Items = opened
+	var advisories map[string]Event
+	if cfg.Advisories {
+		// ponytail: first page only; past 50 published between two runs, the oldest of them are never reported.
+		u = fmt.Sprintf("%s/repos/%s/security-advisories?state=published&sort=published&direction=desc&per_page=%d", cfg.APIURL, cfg.Repo, maxAdvisoryPage)
+		if r, err = f.get(ctx, u, h, false); err != nil {
+			return ReleaseState{}, err
+		}
+		list, published, err := normalizeGitHubAdvisories(r.body)
+		if err != nil {
+			return ReleaseState{}, err
+		}
+		s.Advisories, advisories = &list, published
+	}
+	f.Items, f.Advisories = opened, advisories
 	return s, nil
+}
+
+// cvss is one CVSS rating of an advisory; set only with a score and a vector.
+type cvss struct {
+	VectorString string   `json:"vector_string"`
+	Score        *float64 `json:"score"`
+}
+
+// advisoryVulnerability is one affected package of an advisory payload.
+type advisoryVulnerability struct {
+	Package    string `json:"package"`
+	Ecosystem  string `json:"ecosystem"`
+	Vulnerable string `json:"vulnerable"`
+	Patched    string `json:"patched"`
+}
+
+// The filter's own bounds (filter.MaxString, filter.MaxItems), applied at collection so stored payloads stay bounded:
+// the bytes of each string but body, and the entries of each list in an advisory (cappedList).
+const (
+	maxAdvisoryString = 4 << 10
+	maxAdvisoryList   = 200
+)
+
+var advisoryCVE = regexp.MustCompile(`(?i)^CVE-[0-9]{4}-[0-9]+$`)
+
+// maxAdvisoryPage is the per_page of the advisories request: no more entries are decoded.
+const maxAdvisoryPage = 50
+
+// errAdvisoryList names no upstream text: a maintainer token's answer may hold an embargoed advisory's words.
+var errAdvisoryList = errors.New("decode security advisories: not a valid JSON array of advisories")
+
+// cappedList decodes a JSON array keeping its first maxAdvisoryList entries; the others are never read, so an entry
+// flooding a list costs no more memory than its bytes. The caller checked the whole body with json.Valid.
+type cappedList[T any] []T
+
+func (l *cappedList[T]) UnmarshalJSON(b []byte) error {
+	// A repeated key would restart the capped decode at each occurrence. Marked non-nil before decoding, so a null or a
+	// list that fails (the decoder goes on after a type error) still counts as one.
+	if *l != nil {
+		return errAdvisoryList
+	}
+	*l = cappedList[T]{}
+	if string(b) == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return errAdvisoryList
+	}
+	out := cappedList[T]{}
+	for len(out) < maxAdvisoryList && dec.More() {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return err
+		}
+		out = append(out, v)
+	}
+	*l = out
+	return nil
+}
+
+// severity is one of GitHub's four levels, lowercased, or "".
+func severity(s string) string {
+	if s = strings.ToLower(s); slices.Contains([]string{"critical", "high", "medium", "low"}, s) {
+		return s
+	}
+	return ""
+}
+
+func cutString(s string) string {
+	if len(s) > maxAdvisoryString {
+		return strings.ToValidUTF8(s[:maxAdvisoryString], "")
+	}
+	return s
+}
+
+// normalizeGitHubAdvisories reads a repository advisories list: its published entries, newest first, and the
+// advisory.published event of each that may fire, by GHSA id.
+func normalizeGitHubAdvisories(body []byte) ([]Advisory, map[string]Event, error) {
+	type rawAdvisory struct {
+		GHSAID         string     `json:"ghsa_id"`
+		CVEID          string     `json:"cve_id"`
+		HTMLURL        string     `json:"html_url"`
+		Summary        string     `json:"summary"`
+		Description    string     `json:"description"`
+		Severity       string     `json:"severity"`
+		State          string     `json:"state"`
+		PublishedAt    *time.Time `json:"published_at"`
+		WithdrawnAt    *time.Time `json:"withdrawn_at"`
+		CVSSSeverities struct {
+			V3 *cvss `json:"cvss_v3"`
+			V4 *cvss `json:"cvss_v4"`
+		} `json:"cvss_severities"`
+		CWEs cappedList[struct {
+			CWEID string `json:"cwe_id"`
+		}] `json:"cwes"`
+		Vulnerabilities cappedList[struct {
+			Package struct {
+				Ecosystem string `json:"ecosystem"`
+				Name      string `json:"name"`
+			} `json:"package"`
+			VulnerableVersionRange string `json:"vulnerable_version_range"`
+			PatchedVersions        string `json:"patched_versions"`
+		}] `json:"vulnerabilities"`
+	}
+	// The scanner checks the whole body without building it; a non-list read as empty would clear the stored list,
+	// and the next valid answer would fire every advisory.
+	if !json.Valid(body) {
+		return nil, nil, errAdvisoryList
+	}
+	// Security: entries decode one by one, up to the page asked for, so an oversized answer costs no more.
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return nil, nil, errAdvisoryList
+	}
+	var raw []rawAdvisory
+	for len(raw) < maxAdvisoryPage && dec.More() {
+		var a rawAdvisory
+		// Security: decode errors can quote upstream values (a bad date, an out-of-range number), so none is returned.
+		if err := dec.Decode(&a); err != nil {
+			return nil, nil, errAdvisoryList
+		}
+		raw = append(raw, a)
+	}
+	list, published := []Advisory{}, map[string]Event{}
+	for _, a := range raw {
+		// Security: an allowlist, as a maintainer's token also lists embargoed (draft, triage) advisories.
+		if a.State != "published" || a.GHSAID == "" || a.PublishedAt == nil {
+			continue
+		}
+		id := cutString(a.GHSAID)
+		cve := ""
+		if len(a.CVEID) <= maxCVELen && advisoryCVE.MatchString(a.CVEID) {
+			cve = strings.ToUpper(a.CVEID)
+		}
+		list = append(list, Advisory{GHSAID: id, PublishedAt: *a.PublishedAt, CVEID: cve})
+		if a.WithdrawnAt != nil {
+			// Stored, so it never reads as new, but no event: Diff's placeholders find nothing to resolve.
+			continue
+		}
+		score, vector := 0.0, ""
+		for _, c := range []*cvss{a.CVSSSeverities.V4, a.CVSSSeverities.V3} {
+			if c != nil && c.Score != nil && *c.Score >= 0 && *c.Score <= 10 && c.VectorString != "" {
+				score, vector = *c.Score, cutString(c.VectorString)
+				break
+			}
+		}
+		cwes := []string{}
+		for _, c := range a.CWEs {
+			cwes = append(cwes, cutString(c.CWEID))
+		}
+		vulns := []advisoryVulnerability{}
+		for _, v := range a.Vulnerabilities {
+			vulns = append(vulns, advisoryVulnerability{Package: cutString(v.Package.Name), Ecosystem: cutString(v.Package.Ecosystem),
+				Vulnerable: cutString(v.VulnerableVersionRange), Patched: cutString(v.PatchedVersions)})
+		}
+		text, cves := parseNotes(a.Description)
+		if cve != "" {
+			cves = append([]string{cve}, slices.DeleteFunc(cves, func(c string) bool { return c == cve })...)
+			cves = cves[:min(len(cves), maxCVEs)]
+		}
+		published[id] = Event{Type: "advisory.published", Subject: id, OccurredAt: a.PublishedAt, Payload: map[string]any{
+			"ghsa_id": id, "cve_id": cve, "summary": cutString(a.Summary), "url": cutString(a.HTMLURL), "published_at": a.PublishedAt,
+			"severity": severity(a.Severity), "cvss_score": score, "cvss_vector": vector, "cwes": cwes, "vulnerabilities": vulns,
+			"body": text, "cves": cves,
+		}}
+	}
+	// The same entries always store the same state, whatever order GitHub breaks ties in (022-AC5).
+	slices.SortFunc(list, func(a, b Advisory) int {
+		if c := b.PublishedAt.Compare(a.PublishedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.GHSAID, b.GHSAID)
+	})
+	return list, published, nil
+}
+
+// newAdvisories emits a placeholder per advisory of cur not in old and not older than old's oldest, and one per
+// stored advisory whose CVE id went from empty to set, oldest first. No list in old is a baseline.
+func newAdvisories(old, cur *[]Advisory) []Event {
+	if old == nil || cur == nil {
+		return nil
+	}
+	before := make(map[string]string, len(*old))
+	var floor time.Time
+	for i, a := range *old {
+		before[a.GHSAID] = a.CVEID
+		if i == 0 || a.PublishedAt.Before(floor) {
+			floor = a.PublishedAt
+		}
+	}
+	var out []Event
+	for _, a := range slices.Backward(*cur) {
+		cve, seen := before[a.GHSAID]
+		switch {
+		case !seen && !a.PublishedAt.Before(floor):
+			out = append(out, Event{Type: advisoryListed, Subject: a.GHSAID})
+		case seen && cve == "" && a.CVEID != "":
+			out = append(out, Event{Type: cveListed, Subject: a.GHSAID})
+		}
+	}
+	return out
 }
 
 // minDiscussions is the window size below which the page before the last is read too.
@@ -422,7 +675,7 @@ func diffReleases(old, cur ReleaseState) []Event {
 		y, _ := strconv.Atoi(b.Subject)
 		return x - y
 	})
-	return append(events, listed...)
+	return append(append(events, listed...), newAdvisories(old.Advisories, cur.Advisories)...)
 }
 
 // newDiscussions lists the numbers of cur above old's highest, oldest first; no list in old is a baseline.

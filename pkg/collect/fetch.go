@@ -76,6 +76,9 @@ type Fetcher struct {
 	// Items holds the issue.opened, pr.opened and discussion.opened event of each listed item whose box is on, by number, for
 	// this run's events only; nil unless a github_repo box is on.
 	Items map[int]Event
+	// Advisories holds the advisory.published event of each listed advisory, withdrawn ones left out (they fire
+	// nothing), by GHSA id, for this run's events only; nil unless the advisories box is on.
+	Advisories map[string]Event
 	// Reenables lists this run's workflow re-enable calls, for the run log; nil unless a github_schedules watch made one.
 	Reenables []Reenable
 }

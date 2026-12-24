@@ -1412,7 +1412,7 @@ export interface components {
        * @description Upstream time of the change, when the upstream gives one
        */
       occurred_at: string | null;
-      /** @description Per-type details: tag, from/to, url, cves... The release notes (body) only come with the inbox list and to channels */
+      /** @description Per-type details: tag, from/to, url, cves... The release notes or advisory description (body) only come with the inbox list and to channels */
       payload: {
         [key: string]: unknown;
       };

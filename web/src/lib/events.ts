@@ -194,6 +194,22 @@ export function summarizeEvent(e: WatchEvent): EventSummary {
         text: `${discussion} opened by ${str(p.author)}`,
         url,
       };
+    case "advisory.published": {
+      const tags = [str(p.cve_id), str(p.severity)].filter(Boolean).join(", ");
+      return {
+        badge: "Advisory",
+        tone: "bad",
+        text: `Advisory ${str(p.ghsa_id)}${tags ? ` (${tags})` : ""}`,
+        url,
+      };
+    }
+    case "advisory.cve_assigned":
+      return {
+        badge: "CVE assigned",
+        tone: "bad",
+        text: `${str(p.cve_id)} assigned to advisory ${str(p.ghsa_id)}`,
+        url,
+      };
     case "discussion.answer_changed":
       return {
         badge: "Answer",

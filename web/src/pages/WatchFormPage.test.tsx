@@ -81,6 +81,31 @@ describe("WatchFormPage (new)", () => {
     });
   });
 
+  // 022-AC16: the advisories box has its own hint, not merged with the issues and PRs one, and reaches the config.
+  it("offers the security advisories box with its request hint", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [] },
+      "/api/v1/watches": () => problem(400, "x"),
+    });
+    renderApp("/watches/new");
+    const box = screen.getByRole("checkbox", { name: "Report security advisories" });
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(
+      "Each run then reads the advisories too: 1 more request, GitHub allows 60 an hour without a token.",
+    );
+    expect(
+      screen.getByRole("checkbox", { name: "Report new pull requests" }),
+    ).not.toHaveAccessibleDescription(/advisories/);
+    await userEvent.type(screen.getByLabelText("Repository"), "a/b");
+    await userEvent.click(box);
+    await userEvent.click(screen.getByRole("button", { name: "Create watch" }));
+    await waitFor(() => expect(lastCall(fn, "/api/v1/watches", "POST")).toBeDefined());
+    expect(lastCall(fn, "/api/v1/watches", "POST")?.body?.config).toMatchObject({
+      new_issues: false,
+      advisories: true,
+    });
+  });
+
   // 011-AC14: the reactions box on the single-item forms, with its request hint, reaches the config.
   it("offers the reactions box with its request hint", async () => {
     const fn = mockApi({
@@ -308,6 +333,7 @@ describe("WatchFormPage (new)", () => {
         new_issues: false,
         new_prs: false,
         new_discussions: false,
+        advisories: false,
       },
       credential_id: "c1",
     });
@@ -382,6 +408,7 @@ describe("WatchFormPage (edit)", () => {
         new_issues: false,
         new_prs: false,
         new_discussions: false,
+        advisories: false,
         api_url: "https://api.github.com",
       },
       schedule: "15m",

@@ -62,8 +62,19 @@ export const FILTER_FIELDS: FilterField[] = [
   { expr: "event.payload.from", hint: "PR/MR changes: previous value" },
   { expr: "event.payload.to", hint: "PR/MR changes: new value" },
   { expr: "event.payload.title", hint: "PR/MR title" },
-  { expr: "event.payload.body", hint: "releases: the notes, up to 64 KiB" },
-  { expr: "event.payload.cves", hint: "releases: CVE ids found in the notes, uppercased" },
+  {
+    expr: "event.payload.body",
+    hint: "releases and advisories: the notes or description, up to 64 KiB",
+  },
+  {
+    expr: "event.payload.cves",
+    hint: "releases and advisories: CVE ids of the notes or advisory, uppercased",
+  },
+  { expr: "event.payload.severity", hint: "advisories: critical, high, medium, low or empty" },
+  {
+    expr: "event.payload.cvss_score",
+    hint: "advisories: CVSS score, 0 on events without it, so == 0 also matches releases and issues",
+  },
   { expr: "event.occurred_at", hint: "upstream time (else when gedour saw it)" },
   { expr: "watch.name", hint: "the watch's name" },
   { expr: "watch.kind", hint: '"github_repo", "oci_tags"…' },
@@ -73,7 +84,17 @@ export const FILTER_FIELDS: FilterField[] = [
     hint: "regular expression: a small string literal, at most 3, not inside any()/all()…",
   },
   { expr: 'event.occurred_at > now() - duration("24h")', hint: "time arithmetic" },
-  { expr: "len(event.payload.cves) > 0", hint: "a release that cites a CVE" },
-  { expr: '"CVE-2026-1234" in event.payload.cves', hint: "a release that cites this CVE" },
-  { expr: 'event.payload.body matches "(?i)breaking.change"', hint: "a pattern on the notes" },
+  { expr: "len(event.payload.cves) > 0", hint: "a release or advisory that cites a CVE" },
+  {
+    expr: '"CVE-2026-1234" in event.payload.cves',
+    hint: "a release or advisory that cites this CVE",
+  },
+  {
+    expr: 'event.payload.body matches "(?i)breaking.change"',
+    hint: "a pattern on the notes or description",
+  },
+  {
+    expr: 'event.type == "advisory.published" && any(event.payload.vulnerabilities, {#.ecosystem == "npm"})',
+    hint: "an advisory on an npm package: only advisories carry vulnerabilities and cwes, so the type check first",
+  },
 ];

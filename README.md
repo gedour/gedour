@@ -304,9 +304,10 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   off `interval × 2^(failures-1)`, capped at 8 intervals. Rate limits (GitHub `X-RateLimit-*`, GitLab
   `RateLimit-Reset`, `Retry-After`) push the next run to the reset time, at most 1 h away, without
   counting as a failure. Release watches send `If-None-Match`/`If-Modified-Since`; a 304 means unchanged. A GitHub
-  repository watch with a new-items box on reads all its lists in full: a 304 on one would skip the others.
+  repository watch with a new-items or advisories box on reads all its lists in full: a 304 on one would skip the others.
 - The first run stores a baseline and emits nothing (`github_schedules` excepted, below). Each later change becomes typed events
-  (`release.published`, `release.promoted`, `issue.opened`, `pr.opened`, `discussion.opened`, `pr.state_changed`, `pr.draft_changed`,
+  (`release.published`, `release.promoted`, `issue.opened`, `pr.opened`, `discussion.opened`, `advisory.published`,
+  `advisory.cve_assigned`, `pr.state_changed`, `pr.draft_changed`,
   `pr.review_changed`, `pr.ci_changed`, `pr.commented`, `issue.state_changed`, `issue.labels_changed`,
   `issue.commented`, `discussion.state_changed`, `discussion.answer_changed`, `discussion.labels_changed`,
   `discussion.commented`, `issue.reacted`, `pr.reacted`, `discussion.reacted`, `mr.state_changed`, `mr.draft_changed`, `mr.approval_changed`,
@@ -332,6 +333,22 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   fewer than 50. Only those pages are the window; a `Link` without a readable last page number fails the run. Payload: `number`, `title`,
   `author`, `category`, `labels` (names), `url`, `created_at`. A repository with discussions disabled (HTTP 410)
   fails the run with an error naming the box. These REST endpoints are undocumented by GitHub.
+- The box `advisories` (config, default `false`) adds the repository's published security advisories (GHSA),
+  with the same baseline and due-now rules (list `advisories` in the state: GHSA id, `published_at`, `cve_id`,
+  newest first; `[]` when none is published). Each run then makes 1 more request, the 50 newest published
+  advisories; it works without a token on a public repository, and a fine-grained token needs "Repository
+  security advisories: read" on a private one. Only entries in state `published` with an id and a publication
+  date are read: draft, triage and closed advisories, which a maintainer's token also lists, never reach the
+  state or an event. An advisory published after the first run with the box checked fires `advisory.published`
+  (`occurred_at` its publication date); one older than the oldest stored is not new. A stored advisory without a
+  CVE id that gets one, while still among the 50 newest, fires `advisory.cve_assigned` (no `occurred_at`, same
+  payload); a replaced or removed CVE id, an edit of the summary, severity or description, and a withdrawn
+  advisory fire nothing. Payload: `ghsa_id`, `cve_id` (`""` when none or not a valid id), `summary`, `url`,
+  `published_at`, `severity` (`critical`, `high`, `medium`, `low` or `""`), `cvss_score` and `cvss_vector`
+  (CVSS v4, else v3; `0` and `""` when unscored), `cwes` (ids), `vulnerabilities` (one per affected package:
+  `package`, `ecosystem`, `vulnerable`, `patched`), and `body` (the description) and `cves` (`cve_id` first,
+  then the ids of the description) as on release events. Strings other than `body` are cut to 4 KiB, lists
+  to 200 entries. A failing advisories request fails the whole run, release events included.
 - A `github_issue` watch (config `repo`, `number`, `api_url`, like `github_pr`) follows one issue: 2 GitHub
   requests per run (3 past 100 comments). Events, each with `number`, `title`, `url`: `issue.state_changed`
   (`from`, `to`: `open` or `closed`, plus `state_reason` as GitHub reports it, e.g. `completed`, `not_planned`,
@@ -438,7 +455,11 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   `"bug" in event.payload.labels`, `event.type == "pr.opened" && event.payload.author != "dependabot[bot]"`. Reaction
   events carry their rises in `payload.added`: `event.type == "issue.reacted" && "heart" in event.payload.added`,
   `"+1" in event.payload.added && event.payload.added["+1"] >= 5` (the `in` check first: a missing kind fails the
-  rule). Previews are limited to 2/s per user (burst 5, per replica). A user holds at most 100
+  rule). Advisory events carry the same `cves` and `body`, plus `severity` and `cvss_score`:
+  `event.payload.severity in ["critical", "high"]`, `event.payload.cvss_score >= 9`. Filters read `cvss_score` as `0`
+  on an event without it, so `event.payload.cvss_score == 0` also matches release and issue events; a filter on
+  `vulnerabilities` or `cwes` checks `event.type` first, e.g.
+  `event.type == "advisory.published" && any(event.payload.vulnerabilities, {#.ecosystem == "npm"})`. Previews are limited to 2/s per user (burst 5, per replica). A user holds at most 100
   rules and 50 channels.
 - A rule covers all its owner's watches, new ones too, or a list of 1 to 500 of them. Deleting a watch takes it
   out of every list; a rule left with none is deleted with it.

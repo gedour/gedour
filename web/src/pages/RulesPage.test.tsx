@@ -265,6 +265,34 @@ describe("RuleFormPage", () => {
     expect(screen.getByRole("button", { name: "Test against last 20 events" })).toBeEnabled();
   });
 
+  // 022-AC9: the field list names the advisory fields and says body and cves come with advisories too.
+  it("lists the advisory fields with their hints", async () => {
+    mockApi({ "/api/v1/rules/preview": { items: [] } });
+    renderApp("/rules/new");
+    const hint = async (expr: string) =>
+      (await screen.findByRole("button", { name: expr })).getAttribute("title");
+    expect(await hint("event.payload.body")).toMatch(/releases and advisories/);
+    expect(await hint("event.payload.cves")).toMatch(/releases and advisories/);
+    expect(await hint("event.payload.severity")).toMatch(/critical, high, medium, low/);
+    expect(await hint("event.payload.cvss_score")).toMatch(
+      /0 on events without it, so == 0 also matches releases and issues/,
+    );
+    expect(
+      await hint(
+        'event.type == "advisory.published" && any(event.payload.vulnerabilities, {#.ecosystem == "npm"})',
+      ),
+    ).toMatch(/vulnerabilities and cwes.*type check first/);
+    expect(await hint("len(event.payload.cves) > 0")).toBe(
+      "a release or advisory that cites a CVE",
+    );
+    expect(await hint('"CVE-2026-1234" in event.payload.cves')).toBe(
+      "a release or advisory that cites this CVE",
+    );
+    expect(await hint('event.payload.body matches "(?i)breaking.change"')).toBe(
+      "a pattern on the notes or description",
+    );
+  });
+
   it("inserts a field at the cursor and creates the rule", async () => {
     const fn = mockApi({
       "/api/v1/channels": {

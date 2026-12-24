@@ -26,7 +26,7 @@ export const KINDS: KindInfo[] = [
   {
     kind: "github_repo",
     label: "GitHub repository",
-    blurb: "Releases, new issues, PRs and discussions of a repository",
+    blurb: "Releases, new issues, PRs, discussions and security advisories of a repository",
     icon: Rocket,
     credential: "github_token",
     defaultSchedule: "1h",
@@ -156,6 +156,8 @@ const reactions = (hint: string): FieldSpec => ({
 const REACTIONS_FREE = reactions(
   "No extra request: the counts come with the item and its comments.",
 );
+const ADVISORY_REQUESTS =
+  "Each run then reads the advisories too: 1 more request, GitHub allows 60 an hour without a token.";
 const DISCUSSION_REQUESTS =
   "Each run then makes 2 to 3 more requests: GitHub allows 60 an hour without a token.";
 
@@ -174,6 +176,12 @@ export const FIELDS: Record<WatchKind, FieldSpec[]> = {
       label: "Report new discussions",
       type: "checkbox",
       hint: DISCUSSION_REQUESTS,
+    },
+    {
+      key: "advisories",
+      label: "Report security advisories",
+      type: "checkbox",
+      hint: ADVISORY_REQUESTS,
     },
     GITHUB_API,
   ],
@@ -296,7 +304,10 @@ export function targetSummary(w: Pick<Watch, "kind" | "config">): string {
   const c = w.config as Record<string, string | number | boolean | undefined>;
   switch (w.kind) {
     case "github_repo":
-      return c.new_issues === true || c.new_prs === true || c.new_discussions === true
+      return c.new_issues === true ||
+        c.new_prs === true ||
+        c.new_discussions === true ||
+        c.advisories === true
         ? String(c.repo)
         : `${c.repo} releases`;
     case "github_pr":

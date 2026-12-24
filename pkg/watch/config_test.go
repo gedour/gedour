@@ -60,6 +60,13 @@ func TestConfigValidation(t *testing.T) {
 		{"github repo discussions box off", KindGitHubRepo, `{"repo":"a/b","new_discussions":false}`,
 			`{"api_url":"https://api.github.com","include_prereleases":false,"repo":"a/b"}`, nil},
 		{"github repo discussions box not bool", KindGitHubRepo, `{"repo":"a/b","new_discussions":"yes"}`, "", []string{"body.config.new_discussions"}},
+		// 022-AC1: advisories off is left out like the 008 boxes.
+		{"github repo advisories box", KindGitHubRepo, `{"repo":"a/b","advisories":true}`,
+			`{"advisories":true,"api_url":"https://api.github.com","include_prereleases":false,"repo":"a/b"}`, nil},
+		{"github repo advisories box off", KindGitHubRepo, `{"repo":"a/b","advisories":false}`,
+			`{"api_url":"https://api.github.com","include_prereleases":false,"repo":"a/b"}`, nil},
+		{"github repo advisories box not bool", KindGitHubRepo, `{"repo":"a/b","advisories":"yes"}`, "", []string{"body.config.advisories"}},
+		{"github pr has no advisories box", KindGitHubPR, `{"repo":"a/b","number":1,"advisories":true}`, "", []string{"body.config.advisories"}},
 		{"github repo boxes not bool", KindGitHubRepo, `{"repo":"a/b","new_prs":"yes"}`, "", []string{"body.config.new_prs"}},
 		{"github repo box number", KindGitHubRepo, `{"repo":"a/b","new_issues":1}`, "", []string{"body.config.new_issues"}},
 		{"github pr has no boxes", KindGitHubPR, `{"repo":"a/b","number":1,"new_prs":true}`, "", []string{"body.config.new_prs"}},

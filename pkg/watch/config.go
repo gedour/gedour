@@ -70,6 +70,7 @@ type GitHubRepoConfig struct {
 	NewIssues      bool `json:"new_issues,omitempty"`
 	NewPRs         bool `json:"new_prs,omitempty"`
 	NewDiscussions bool `json:"new_discussions,omitempty"`
+	Advisories     bool `json:"advisories,omitempty"`
 }
 
 // GitHubPRConfig is the normalized config of a github_pr watch.
@@ -161,7 +162,7 @@ func targetOf(cfg map[string]any) (field, raw string) {
 }
 
 // boxKeys only add requests to the same target: changing them is no retarget.
-var boxKeys = []string{"new_issues", "new_prs", "new_discussions"}
+var boxKeys = []string{"new_issues", "new_prs", "new_discussions", "advisories"}
 
 // thresholdKeys change how a github_schedules state reads, not where it comes from: a retarget would re-report every broken workflow.
 var thresholdKeys = []string{"alive_on", "missed_runs", "warn_days", "auto_enable"}

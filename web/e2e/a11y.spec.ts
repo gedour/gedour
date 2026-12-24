@@ -2,7 +2,16 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Locator, Page } from "@playwright/test";
 
 import { BOB_AUTH_FILE } from "./auth-file";
-import { addDevice, api, expect, gate, SEED, test } from "./fixtures";
+import {
+  addDevice,
+  api,
+  expect,
+  gate,
+  ROUTED_ADVISORY,
+  routeAdvisoryInbox,
+  SEED,
+  test,
+} from "./fixtures";
 
 test.use({ storageState: BOB_AUTH_FILE, reducedMotion: "reduce" });
 
@@ -147,6 +156,18 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByText("Release notes").first().click();
       await expect(page.locator("details[open] pre").first()).toBeVisible();
       expect(await violations(page)).toEqual([]);
+
+      // 022-AC16: an advisory's panel, its description closed then open.
+      await routeAdvisoryInbox(page);
+      await page.goto("/inbox?state=all");
+      await page.getByRole("button", { name: ROUTED_ADVISORY }).click();
+      const advisory = page.getByRole("complementary", { name: ROUTED_ADVISORY });
+      await expect(advisory.getByRole("region", { name: "Details" })).toContainText("CWE-502");
+      expect(await violations(page)).toEqual([]);
+      await advisory.getByText("Description").click();
+      await expect(advisory.locator("details[open] pre")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await page.unroute("**/api/v1/inbox?*");
 
       const device = await addDevice(page, `a11y ${theme}`);
       await page.goto("/channels");

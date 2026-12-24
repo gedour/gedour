@@ -467,7 +467,7 @@ func (w *Worker) store(ctx context.Context, tx pgx.Tx, j job, state json.RawMess
 		if events, err = c.Diff(prev, state); err != nil {
 			return nil, err
 		}
-		events = collect.WithItems(events, f.Items)
+		events = collect.WithAdvisories(collect.WithItems(events, f.Items), f.Advisories)
 		collect.WithNotes(events, f.Notes)
 	}
 	var stateID int64

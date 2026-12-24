@@ -47,6 +47,23 @@ func TestFormat(t *testing.T) {
 			"Issue #12 opened by alice", "Crash on start", "https://github.com/o/r/issues/12"},
 		{ev("pr.opened", map[string]any{"number": 12.0, "author": "alice", "title": "Fix the crash", "labels": []any{}, "url": "https://github.com/o/r/pull/12"}),
 			"PR #12 opened by alice", "Fix the crash", "https://github.com/o/r/pull/12"},
+		// 022-AC12: advisory summaries, mirrored in web/src/lib/events.ts; the detail lists distinct patched versions.
+		{ev("advisory.published", map[string]any{"ghsa_id": "GHSA-aaaa-bbbb-cccc", "cve_id": "CVE-2026-1234", "severity": "high", "summary": "RCE in the parser",
+			"url": "https://github.com/o/r/security/advisories/GHSA-aaaa-bbbb-cccc", "vulnerabilities": []any{
+				map[string]any{"package": "p", "patched": "1.2.3"}, map[string]any{"package": "q", "patched": "1.2.3"},
+				map[string]any{"package": "r", "patched": ""}, map[string]any{"package": "s", "patched": "1.3.4"}}}),
+			"Advisory GHSA-aaaa-bbbb-cccc (CVE-2026-1234, high)", "RCE in the parser. Fixed in 1.2.3, 1.3.4", "https://github.com/o/r/security/advisories/GHSA-aaaa-bbbb-cccc"},
+		{ev("advisory.published", map[string]any{"ghsa_id": "GHSA-a", "cve_id": "", "severity": "low", "summary": "", "vulnerabilities": []any{
+			map[string]any{"patched": "1"}, map[string]any{"patched": "2"}, map[string]any{"patched": "3"}, map[string]any{"patched": "4"},
+			map[string]any{"patched": "5"}, map[string]any{"patched": "6"}, map[string]any{"patched": "7"}}}),
+			"Advisory GHSA-a (low)", "Fixed in 1, 2, 3, 4, 5 and 2 more", ""},
+		{ev("advisory.published", map[string]any{"ghsa_id": "GHSA-a", "cve_id": "CVE-2026-1", "severity": "", "summary": "Line\none", "vulnerabilities": []any{}}),
+			"Advisory GHSA-a (CVE-2026-1)", "Line one", ""},
+		{ev("advisory.published", map[string]any{"ghsa_id": "GHSA-a", "cve_id": "", "severity": "", "summary": "", "vulnerabilities": []any{map[string]any{"patched": ""}}}),
+			"Advisory GHSA-a", "", ""},
+		{ev("advisory.cve_assigned", map[string]any{"ghsa_id": "GHSA-a", "cve_id": "CVE-2026-1234", "severity": "high", "summary": "RCE in the parser",
+			"vulnerabilities": []any{map[string]any{"patched": "1.2.3"}}}),
+			"CVE-2026-1234 assigned to advisory GHSA-a", "RCE in the parser", ""},
 		// 011-AC16: discussion.opened, mirrored in web/src/lib/events.ts.
 		{ev("discussion.opened", map[string]any{"number": 12.0, "author": "alice", "title": "Ideas welcome", "category": "Ideas", "labels": []any{}, "url": "https://github.com/o/r/discussions/12"}),
 			"Discussion #12 opened by alice", "Ideas welcome", "https://github.com/o/r/discussions/12"},

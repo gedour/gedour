@@ -20,7 +20,7 @@ type Event struct {
 	Type       string         `json:"type" doc:"e.g. release.published, pr.state_changed, tag.created"`
 	OccurredAt *time.Time     `json:"occurred_at" nullable:"true" doc:"Upstream time of the change, when the upstream gives one"`
 	ObservedAt time.Time      `json:"observed_at" doc:"When gedour saw the change"`
-	Payload    map[string]any `json:"payload" doc:"Per-type details: tag, from/to, url, cves... The release notes (body) only come with the inbox list and to channels"`
+	Payload    map[string]any `json:"payload" doc:"Per-type details: tag, from/to, url, cves... The release notes or advisory description (body) only come with the inbox list and to channels"`
 }
 
 // StateSnapshot is one stored state of a watch.

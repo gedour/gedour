@@ -197,6 +197,16 @@ func TestRetargetResetsBaseline(t *testing.T) {
 	if s := a.countRows(t, `SELECT count(*) FROM watch_states WHERE watch_id = $1`, w.ID); s != 1 || time.Until(w.NextRunAt) > time.Minute {
 		t.Fatalf("advisories box checked: states=%d next=%v", s, w.NextRunAt)
 	}
+	// 022-AC15: unchecking releases keeps the schedule and the states; checking it back makes the watch due.
+	a.exec(t, `UPDATE watches SET next_run_at = now() + interval '3 days' WHERE id = $1`, w.ID)
+	a.mustCall(t, alice, http.MethodPatch, base, map[string]any{"config": map[string]any{"repo": "golang/tools", "new_issues": true, "new_prs": true, "new_discussions": true, "advisories": true, "releases": false}}, http.StatusOK, &w)
+	if s := a.countRows(t, `SELECT count(*) FROM watch_states WHERE watch_id = $1`, w.ID); s != 1 || time.Until(w.NextRunAt) < 24*time.Hour {
+		t.Fatalf("releases unchecked: states=%d next=%v", s, w.NextRunAt)
+	}
+	a.mustCall(t, alice, http.MethodPatch, base, map[string]any{"config": map[string]any{"repo": "golang/tools", "new_issues": true, "new_prs": true, "new_discussions": true, "advisories": true, "releases": true}}, http.StatusOK, &w)
+	if s := a.countRows(t, `SELECT count(*) FROM watch_states WHERE watch_id = $1`, w.ID); s != 1 || time.Until(w.NextRunAt) > time.Minute {
+		t.Fatalf("releases checked: states=%d next=%v", s, w.NextRunAt)
+	}
 	// Unchecking changes nothing on the schedule.
 	a.exec(t, `UPDATE watches SET next_run_at = now() + interval '3 days' WHERE id = $1`, w.ID)
 	a.exec(t, `INSERT INTO http_cache (watch_id, url, etag) VALUES ($1, 'https://api.github.com/x', '"e"')`, w.ID)

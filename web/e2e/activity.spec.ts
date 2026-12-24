@@ -807,6 +807,49 @@ test("a repository watch reports new issues, PRs, discussions and advisories", a
   }
 });
 
+// 022-AC14, 022-AC16: releases off and new_issues on, fixtures A then B show the new issue and no release event,
+// and the state view never says the upstream has no releases.
+test("a repository watch with releases off reports issues only", async ({ page }) => {
+  const t = tag();
+  await page.goto("/inbox");
+  await setFixture(page, "a");
+  const call = await api(page);
+  let path = "";
+  try {
+    const res = await call("POST", "/api/v1/watches", {
+      // Not "No releases": the page check below must not match the watch's own name.
+      name: `Issues only ${t}`,
+      kind: "github_repo",
+      schedule: "1h",
+      config: { repo: "cli/cli", api_url: UPSTREAM, releases: false, new_issues: true },
+    });
+    expect(res.status()).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    path = `/api/v1/watches/${id}`;
+    await expect
+      .poll(async () => (await (await call("GET", path)).json()).last_status, { timeout: 15_000 })
+      .toBe("ok");
+    await setFixture(page, "b");
+    await page.goto(`/watches/${id}`);
+    await page
+      .getByRole("region", { name: "Status" })
+      .getByRole("button", { name: "Run now" })
+      .click();
+    await expect(page.getByRole("list", { name: "Events" }).getByRole("listitem")).toHaveText(
+      [/Issue #9513 opened by alice-q/],
+      { timeout: 15_000 },
+    );
+    const events = (await (await call("GET", `${path}/events`)).json()).items as { type: string }[];
+    expect(events.map((e) => e.type)).toEqual(["issue.opened"]);
+    await page.getByRole("tab", { name: "State" }).click();
+    await expect(page.getByText("Releases are not watched.")).toBeVisible();
+    await expect(page.getByRole("main")).not.toContainText(/no releases|0 releases/i);
+  } finally {
+    await setFixture(page, "a");
+    if (path) expect.soft((await call("DELETE", path)).ok(), path).toBe(true);
+  }
+});
+
 // 008-AC13, 008-AC9, 011-AC12: a pasted issue URL picks the GitHub issue kind, reactions box checked; the baseline
 // is quiet, then fixture B's close (not planned), new label, new comment and reactions show in the timeline.
 test("an issue watch reports a close, a comment and reactions", async ({ page }) => {

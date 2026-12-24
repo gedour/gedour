@@ -81,6 +81,30 @@ describe("WatchFormPage (new)", () => {
     });
   });
 
+  // 022-AC16: the releases box leads the boxes, checked on a new watch and after a pasted URL, with its hint;
+  // unchecked, it reaches the config as false.
+  it("offers the releases box checked by default", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [] },
+      "/api/v1/watches": () => problem(400, "x"),
+    });
+    renderApp("/watches/new");
+    const box = screen.getByRole("checkbox", { name: "Report releases" });
+    expect(box).toBeChecked();
+    expect(box).toHaveAccessibleDescription("Unchecked, each run makes 1 request less");
+    expect(screen.getAllByRole("checkbox")[0]).toBe(box);
+    await userEvent.type(screen.getByLabelText(/Paste a URL/), "https://github.com/a/b");
+    expect(screen.getByRole("checkbox", { name: "Report releases" })).toBeChecked();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Report releases" }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Report new issues" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create watch" }));
+    await waitFor(() => expect(lastCall(fn, "/api/v1/watches", "POST")).toBeDefined());
+    expect(lastCall(fn, "/api/v1/watches", "POST")?.body?.config).toMatchObject({
+      releases: false,
+      new_issues: true,
+    });
+  });
+
   // 022-AC16: the advisories box has its own hint, not merged with the issues and PRs one, and reaches the config.
   it("offers the security advisories box with its request hint", async () => {
     const fn = mockApi({
@@ -392,6 +416,8 @@ describe("WatchFormPage (edit)", () => {
     expect(name).toHaveValue("Go releases");
     expect(kindCard("GitHub repository")).toBeDisabled();
     expect(screen.queryByLabelText(/Paste a URL/)).not.toBeInTheDocument();
+    // 022-AC16: stored without the key, the releases box reads checked, and the save below leaves the key out.
+    expect(screen.getByRole("checkbox", { name: "Report releases" })).toBeChecked();
     await userEvent.clear(name);
     await userEvent.type(name, "Renamed");
     await screen.findByRole("option", { name: "GitHub bot (••••cdef)" });
@@ -413,6 +439,22 @@ describe("WatchFormPage (edit)", () => {
       },
       schedule: "15m",
       credential_id: "c1",
+    });
+  });
+
+  // 022-AC16: stored off, the releases box reads unchecked and stays off on save.
+  it("keeps releases off on an edit", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [] },
+      "/api/v1/watches/w1": () =>
+        Response.json(watch({ config: { repo: "a/b", releases: false, new_issues: true } })),
+    });
+    renderApp("/watches/w1/edit");
+    expect(await screen.findByRole("checkbox", { name: "Report releases" })).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(lastCall(fn, "/api/v1/watches/w1", "PATCH")).toBeDefined());
+    expect(lastCall(fn, "/api/v1/watches/w1", "PATCH")?.body?.config).toMatchObject({
+      releases: false,
     });
   });
 

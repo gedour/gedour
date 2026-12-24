@@ -63,6 +63,18 @@ describe("toConfig / fromConfig", () => {
     });
   });
 
+  // 022-AC16: the releases box is sent only when unchecked, so a config stored without it saves without it.
+  it("sends releases only when unchecked", () => {
+    expect(toConfig("github_repo", fromConfig({ repo: "a/b" }))).not.toHaveProperty("releases");
+    expect(toConfig("github_repo", { repo: "a/b", releases: true })).not.toHaveProperty("releases");
+    expect(toConfig("github_repo", { repo: "a/b", releases: false })).toMatchObject({
+      releases: false,
+    });
+    expect(toConfig("github_repo", fromConfig({ repo: "a/b", releases: false }))).toMatchObject({
+      releases: false,
+    });
+  });
+
   it("reads a stored config back into form values", () => {
     expect(fromConfig({ repo: "a/b", number: 3, include_prereleases: true, x: null })).toEqual({
       repo: "a/b",
@@ -82,6 +94,8 @@ describe("targetSummary", () => {
     ["github_repo", { repo: "golang/go", new_prs: true }, "golang/go"],
     // 011: the discussions box alone too.
     ["github_repo", { repo: "golang/go", new_discussions: true }, "golang/go"],
+    // 022-AC16: releases off, the watch follows other lists only.
+    ["github_repo", { repo: "golang/go", releases: false, new_issues: true }, "golang/go"],
     // 022-AC16: the advisories box alone too.
     ["github_repo", { repo: "golang/go", advisories: true }, "golang/go"],
     ["github_pr", { repo: "golang/go", number: 5 }, "golang/go #5"],

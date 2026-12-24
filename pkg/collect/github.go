@@ -47,6 +47,38 @@ type ReleaseState struct {
 	Advisories *[]Advisory `json:"advisories,omitempty"`
 	// Notes by tag: out of the JSON, so an edit of the notes alone changes neither the stored state nor its hash.
 	Notes map[string]string `json:"-"`
+	// ReleasesOff is a state without a releases key (box off): a baseline for releases, while a stored null or []
+	// is an empty list whose first release fires.
+	ReleasesOff bool `json:"-"`
+}
+
+type plainReleaseState ReleaseState
+
+// MarshalJSON leaves the releases key out when off, and keeps today's bytes ("releases":null included) when on.
+func (s ReleaseState) MarshalJSON() ([]byte, error) {
+	if !s.ReleasesOff {
+		return json.Marshal(plainReleaseState(s))
+	}
+	// The outer field hides the embedded one, and omitzero drops it.
+	return json.Marshal(struct {
+		plainReleaseState
+		Releases struct{} `json:"releases,omitzero"`
+	}{plainReleaseState: plainReleaseState(s)})
+}
+
+// UnmarshalJSON tells an absent releases key from a null one, which a nil slice alone cannot.
+func (s *ReleaseState) UnmarshalJSON(b []byte) error {
+	var probe struct {
+		Releases json.RawMessage `json:"releases"`
+	}
+	if err := json.Unmarshal(b, (*plainReleaseState)(s)); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &probe); err != nil {
+		return err
+	}
+	s.ReleasesOff = probe.Releases == nil
+	return nil
 }
 
 const (
@@ -86,7 +118,7 @@ func parseNotes(notes string) (body string, cves []string) {
 }
 
 // WithNotes adds body and cves to the events of a release watch: Diff reads stored states, which hold no
-// notes. A nil map means another kind of watch.
+// notes. A nil map means the run collected no releases.
 func WithNotes(events []Event, notes map[string]string) {
 	if notes == nil {
 		return
@@ -165,18 +197,22 @@ func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConf
 	h := githubHeaders(cred)
 	items := cfg.NewIssues || cfg.NewPRs
 	boxed := items || cfg.NewDiscussions || cfg.Advisories
-	// The first page is enough: the newest 50 cover any realistic gap between two runs.
-	u := fmt.Sprintf("%s/repos/%s/releases?per_page=50", cfg.APIURL, cfg.Repo)
-	// A 304 ends the whole run with no state: with a box on it would skip the other lists, so all are read in full.
-	r, err := f.get(ctx, u, h, !boxed)
-	if err != nil {
-		return ReleaseState{}, err
+	s := ReleaseState{ReleasesOff: true}
+	var r *response
+	var err error
+	if cfg.ReleasesOn() {
+		// The first page is enough: the newest 50 cover any realistic gap between two runs.
+		// A 304 ends the whole run with no state: with a box on it would skip the other lists, so all are read in full.
+		if r, err = f.get(ctx, fmt.Sprintf("%s/repos/%s/releases?per_page=50", cfg.APIURL, cfg.Repo), h, !boxed); err != nil {
+			return ReleaseState{}, err
+		}
+		s, err = normalizeGitHubReleases(r.body, cfg.IncludePrereleases)
+		f.Notes = s.Notes
+		if err != nil || !boxed {
+			return s, err
+		}
 	}
-	s, err := normalizeGitHubReleases(r.body, cfg.IncludePrereleases)
-	f.Notes = s.Notes
-	if err != nil || !boxed {
-		return s, err
-	}
+	var u string
 	opened := map[int]Event{}
 	if items {
 		// The list holds PRs too, so one call serves both boxes.
@@ -636,6 +672,10 @@ func sortReleases(rs []Release) {
 // diffReleases: a tag seen published for the first time (new, or a draft no more) is
 // release.published; a prerelease turned release is release.promoted.
 func diffReleases(old, cur ReleaseState) []Event {
+	if old.ReleasesOff {
+		// No list stored: the releases out now are the baseline (022-AC15).
+		cur.Releases = nil
+	}
 	before := map[string]Release{}
 	var floor time.Time
 	for _, r := range old.Releases {

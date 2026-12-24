@@ -1004,3 +1004,42 @@ func TestAttachCommitsBeforeCredentialDelete(t *testing.T) {
 		t.Fatalf("delete after attach: %v %s", r[0], r[1])
 	}
 }
+
+// 022-AC13, 022-AC14: a config saved unchanged, or with releases checked, keeps its stored bytes; releases off with
+// every other box off is a 400 on releases; off with a box on keeps include_prereleases.
+func TestReleasesBoxAPI(t *testing.T) {
+	a := newDevApp(t)
+	alice := a.signIn(t, "alice")
+	var w watchJSON
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("r", "github_repo", map[string]any{"repo": "a/b", "include_prereleases": true}), http.StatusCreated, &w)
+	stored := func() string {
+		t.Helper()
+		var s string
+		if err := a.pool.QueryRow(context.Background(), `SELECT config::text FROM watches WHERE id = $1`, w.ID).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := stored()
+	for _, cfg := range []map[string]any{{"repo": "a/b", "include_prereleases": true}, {"repo": "a/b", "include_prereleases": true, "releases": true}} {
+		a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+w.ID, map[string]any{"config": cfg}, http.StatusOK, nil)
+		if got := stored(); got != before || strings.Contains(got, `"releases"`) {
+			t.Fatalf("saved %v: %s, was %s", cfg, got, before)
+		}
+	}
+	for _, cfg := range []map[string]any{
+		{"repo": "a/b", "releases": false},
+		{"repo": "a/b", "releases": false, "include_prereleases": true, "new_issues": false, "advisories": false},
+	} {
+		var p problem
+		a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+w.ID, map[string]any{"config": cfg}, http.StatusBadRequest, &p)
+		if !slices.Equal(p.locations(), []string{"body.config.releases"}) {
+			t.Fatalf("%v: %+v", cfg, p)
+		}
+	}
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("nothing", "github_repo", map[string]any{"repo": "a/b", "releases": false}), http.StatusBadRequest, nil)
+	a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+w.ID, map[string]any{"config": map[string]any{"repo": "a/b", "include_prereleases": true, "releases": false, "new_issues": true}}, http.StatusOK, &w)
+	if w.Config["releases"] != false || w.Config["include_prereleases"] != true {
+		t.Fatalf("config %v", w.Config)
+	}
+}

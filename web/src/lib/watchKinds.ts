@@ -114,7 +114,13 @@ export interface FieldSpec {
   placeholder?: string;
   hint?: string;
   optional?: boolean;
+  /** checkbox only: checked when the config has no key, and sent only when unchecked (the server stores it so). */
+  defaultOn?: boolean;
 }
+
+/** A box's state in the form: an absent value reads as its default. */
+export const isChecked = (f: FieldSpec, v: string | boolean | undefined) =>
+  v === undefined ? f.defaultOn === true : v === true;
 
 const GITHUB_API: FieldSpec = {
   key: "api_url",
@@ -168,6 +174,13 @@ const SCHEDULES_REQUESTS =
 export const FIELDS: Record<WatchKind, FieldSpec[]> = {
   github_repo: [
     REPO,
+    {
+      key: "releases",
+      label: "Report releases",
+      type: "checkbox",
+      hint: "Unchecked, each run makes 1 request less",
+      defaultOn: true,
+    },
     { key: "include_prereleases", label: "Include pre-releases", type: "checkbox" },
     { key: "new_issues", label: "Report new issues", type: "checkbox", hint: ITEM_REQUESTS },
     { key: "new_prs", label: "Report new pull requests", type: "checkbox", hint: ITEM_REQUESTS },
@@ -281,7 +294,8 @@ export function toConfig(kind: WatchKind, values: FormValues): WatchConfig {
   for (const f of FIELDS[kind]) {
     const v = values[f.key];
     if (f.type === "checkbox") {
-      out[f.key] = v === true;
+      const on = isChecked(f, v);
+      if (!(f.defaultOn && on)) out[f.key] = on;
       continue;
     }
     const s = typeof v === "string" ? v.trim() : "";

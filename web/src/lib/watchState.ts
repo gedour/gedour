@@ -10,7 +10,8 @@ export interface Release {
   url: string;
 }
 export interface ReleaseState {
-  releases: Release[] | null;
+  /** Absent with the releases box off (022). */
+  releases?: Release[] | null;
 }
 export interface PRState {
   number: number;
@@ -65,12 +66,27 @@ export interface TagState {
   highest: string;
 }
 
+/**
+ * How the current state's releases read against today's config, when the box moved since its run (022): "off" once
+ * unchecked, "last-run" once checked again before a run; null when the state's releases stand.
+ */
+export function releasesGap(
+  state: unknown,
+  config: Record<string, unknown>,
+): "off" | "last-run" | null {
+  if (config.releases === false) return "off";
+  if (state && typeof state === "object" && !("releases" in state)) return "last-run";
+  return null;
+}
+
 /** One line describing a stored state, for the history list. */
 export function stateLine(kind: WatchKind, state: unknown): string {
   if (!state || typeof state !== "object") return "empty";
   switch (kind) {
     case "github_repo":
     case "gitlab_release": {
+      // No key: the releases box is off, which says nothing of the upstream (022).
+      if (!("releases" in state)) return "releases not watched";
       const rs = (state as ReleaseState).releases ?? [];
       const latest = rs.find((r) => !r.draft);
       return `${rs.length} release${rs.length === 1 ? "" : "s"}${latest ? `, latest ${latest.tag}` : ""}`;

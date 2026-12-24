@@ -304,7 +304,8 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   off `interval × 2^(failures-1)`, capped at 8 intervals. Rate limits (GitHub `X-RateLimit-*`, GitLab
   `RateLimit-Reset`, `Retry-After`) push the next run to the reset time, at most 1 h away, without
   counting as a failure. Release watches send `If-None-Match`/`If-Modified-Since`; a 304 means unchanged. A GitHub
-  repository watch with a new-items or advisories box on reads all its lists in full: a 304 on one would skip the others.
+  repository watch with a new-items or advisories box on, or releases off, reads all its lists in full: a 304 on one
+  would skip the others.
 - The first run stores a baseline and emits nothing (`github_schedules` excepted, below). Each later change becomes typed events
   (`release.published`, `release.promoted`, `issue.opened`, `pr.opened`, `discussion.opened`, `advisory.published`,
   `advisory.cve_assigned`, `pr.state_changed`, `pr.draft_changed`,
@@ -315,7 +316,12 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   run is a new baseline. The last 50 states per watch are kept; events are kept.
 - `pr.commented` covers conversation comments, inline review comments and review bodies, one event per
   comment. A PR run makes 6 GitHub requests (7 past 100 conversation comments).
-- A GitHub repository watch reports releases. Its boxes `new_issues` and `new_prs` (config, default `false`) add
+- A GitHub repository watch reports releases while its box `releases` (config, default `true`, stored only when
+  `false`) is checked. Unchecked, the run makes no releases request, emits no release event, and its state has no
+  `releases` key. Checked again after a successful run with it off, the next run takes the releases already published
+  as its baseline; an uncheck then a check with no successful run between keeps the stored list, and releases published meanwhile
+  fire (a stored `"releases":null` or `[]` is an empty list: the first release fires). Unchecking it with every other box off is
+  refused (400 on `releases`); `include_prereleases` keeps its value. Its boxes `new_issues` and `new_prs` (config, default `false`) add
   `issue.opened` and `pr.opened`, one per item opened after the box is checked; each run then makes 1 more
   request (the 50 newest issues and PRs, one list for both boxes). A run reports at most those 50: more than
   that opened between two runs are not reported. Payload: `number`, `title`, `author`,
@@ -851,6 +857,9 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   watches then fail every run and their detail page does not render. Delete those watches, run migration 29's
   `Down` section by hand (`psql`; it refuses while such a watch exists) and delete version 29 from
   `goose_db_version`.
+- Releases box (no migration). An older image ignores `releases: false` and reads the missing `releases` list
+  of such a watch as an empty one, so its first run fires `release.published` for up to 50 old releases.
+  Before going back, check "releases" again on those watches and let one run succeed.
 
 ## Endpoints
 

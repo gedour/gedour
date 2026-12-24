@@ -156,7 +156,9 @@ real problem, B stays open as a later spec. `github_schedules` stays a kind for 
     watch stored without the key; saving that edit leaves `releases` absent. Its hint: "Unchecked, each run
     makes 1 request less".
   - With releases off, the target summary is the bare repository name, and the activity tab, state view and
-    history never say the upstream has no releases.
+    current history row never say the upstream has no releases. Older history rows recorded with the box on
+    keep their text: they report what that run observed. With the box checked again and no successful run
+    yet, the views say releases were not watched at the last successful run, not that they are not watched.
 - Rollback: an image from before this spec ignores `releases: false` and reads the absent key as an empty
   list, so its first run on such a watch fires `release.published` for up to 50 old releases. The README
   "Upgrading" section says so: before going back, check "releases" again on those watches and let one run
@@ -240,7 +242,9 @@ real problem, B stays open as a later spec. `github_schedules` stays a kind for 
 - [ ] **AC16** The form shows the releases box checked on a new watch, after a pasted URL and when editing a
   watch stored without the key (saving leaves the key absent), and the advisories box, each with its fixed
   hint. With releases off or advisories on, the target summary is the bare repository name, and with releases
-  off no view says the upstream has no releases. The inbox panel shows the advisory rows, `summary` included
+  off neither the state view nor the current history row says the upstream has no releases (older rows keep
+  their text); checked again with no successful run yet, both say releases were not watched at the last
+  successful run. The inbox panel shows the advisory rows, `summary` included
   (CVSS rows hidden when unscored), and a readable `vulnerabilities` list. a11y, 375 px and CSP e2e checks
   pass on the `github_repo` form and the panel.
 
@@ -332,3 +336,8 @@ hold no `releases` key.
     sends that, against its own watch.
   - The issues, discussions and releases lists decode without the advisories list's bounds, `pre-existing`.
   - `HTTPError` puts the first bytes of an error answer in `last_error` for every collector, `pre-existing`.
+- Phase 2 code council, logged:
+  - `targetSummary` does not read `releases === false` itself, `speculative`: the API refuses a config with
+    nothing to watch, so another box is always on and the summary is already the bare repository name.
+  - `rule-live-test.spec.ts` fails intermittently on 429 from the shared 10 s rule-test window,
+    `pre-existing`: it failed 2 of 3 runs on the base commit with the same runner.

@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { mockApi } from "@/test/api";
 import { renderApp } from "@/test/render";
@@ -66,6 +66,15 @@ describe("CredentialsPage", () => {
     fail = false;
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("GitHub bot")).toBeInTheDocument();
+  });
+
+  it("gives the skeleton's cells distinct keys", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => error.mockRestore());
+    mockApi({ "/api/v1/credentials": pending });
+    renderApp("/settings/credentials");
+    expect(screen.getAllByTestId("credential-skeleton")).toHaveLength(3);
+    expect(error).not.toHaveBeenCalled();
   });
 
   // 001-AC6: the secret is sent once, write-only, and never displayed after saving.

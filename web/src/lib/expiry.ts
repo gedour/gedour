@@ -67,11 +67,12 @@ export function reminderText(
   try {
     const latest = wall(start, tz);
     if (at > latest) at = latest;
-    if (wall(now, tz) >= at) return "Unless a digest warns you first, a reminder goes out at once.";
+    if (wall(now, tz) >= at)
+      return "Unless a message already warned you of this date, a reminder goes out at once.";
   } catch {
     return null; // a zone the server knows and this browser does not
   }
-  return `Unless a digest warns you first, a reminder goes out on ${at.replace(" ", " at ")} (${tz}).`;
+  return `Unless a message already warned you of this date, a reminder goes out on ${at.replace(" ", " at ")} (${tz}).`;
 }
 
 /** The fields the user changed since the form opened: an untouched one must not undo an edit made elsewhere. */

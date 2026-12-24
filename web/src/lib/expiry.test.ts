@@ -28,7 +28,7 @@ describe("reminderText", () => {
     ["2027-03-01", 14, "2027-02-22"],
   ])("%s, %s days: %s", (date, warn, day) => {
     expect(reminderText(date, warn, paris, now)).toBe(
-      `Unless a digest warns you first, a reminder goes out on ${day} at 08:00 (Europe/Paris).`,
+      `Unless a message already warned you of this date, a reminder goes out on ${day} at 08:00 (Europe/Paris).`,
     );
   });
   // The cap, a time already past, and a zone whose day is not UTC's.
@@ -56,7 +56,7 @@ describe("reminderText", () => {
     ["2027-01-15", 14, "08:00", "Pacific/Auckland", "2027-01-07T19:00:00Z", "at once"],
   ])("%s, %s days, %s %s, now %s: %s", (date, warn, time, tz, at, want) => {
     expect(reminderText(date, warn, { time, tz }, new Date(at))).toBe(
-      `Unless a digest warns you first, a reminder goes out ${want}.`,
+      `Unless a message already warned you of this date, a reminder goes out ${want}.`,
     );
   });
   it("says nothing without a date, a valid number of days, or once the date is over", () => {

@@ -1,6 +1,7 @@
 package route
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -77,6 +78,38 @@ func remindAt(date time.Time, warn int, hm string, loc *time.Location) time.Time
 	return t
 }
 
+// dueAt lists the credentials whose reminder time has come at now, among those cond keeps ($2 is arg).
+func (r *Reminder) dueAt(ctx context.Context, tx pgx.Tx, now time.Time, cond string, arg any) ([]expiring, error) {
+	// One day more than the half: a zone ahead of UTC reaches its time on the day before.
+	rows, err := tx.Query(ctx, `SELECT c.id::text, c.owner_id::text, c.secret_nonce, c.name, c.expires_on, c.expires_on - d.today, c.expiry_warn_days, u.reminder_at, COALESCE(u.reminder_tz, 'UTC')
+		FROM credentials c JOIN users u ON u.id = c.owner_id, (SELECT ($1::timestamptz AT TIME ZONE 'UTC')::date AS today) d
+		WHERE u.disabled_at IS NULL AND c.expires_on - d.today BETWEEN 0 AND (c.expiry_warn_days + 1) / 2 + 1
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.credential_id = c.id) AND `+cond, now, arg)
+	if err != nil {
+		return nil, err
+	}
+	var out []expiring
+	var x expiring
+	var date time.Time
+	var warn int
+	var hm, tz string
+	_, err = pgx.ForEachRow(rows, []any{&x.id, &x.owner, &x.nonce, &x.Name, &date, &x.Days, &warn, &hm, &tz}, func() error {
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			r.log.Warn("reminder_zone_unknown", zap.String("user_id", x.owner), zap.String("tz", tz), zap.Error(err))
+			loc = time.UTC
+		}
+		if now.Before(remindAt(date, warn, hm, loc)) {
+			return nil
+		}
+		due := x
+		due.Date = date.Format(time.DateOnly)
+		out = append(out, due)
+		return nil
+	})
+	return out, err
+}
+
 // claim takes the credentials due a reminder, by owner, and moves their next try one hour ahead (023-AC37, 023-AC40, 023-AC43).
 func (r *Reminder) claim(ctx context.Context) (map[string][]expiring, error) {
 	var out map[string][]expiring
@@ -90,36 +123,15 @@ func (r *Reminder) claim(ctx context.Context) (map[string][]expiring, error) {
 		if err != nil {
 			return err
 		}
-		// One day more than the half: a zone ahead of UTC reaches its time on the day before.
-		rows, err := tx.Query(ctx, `SELECT c.id::text, c.owner_id::text, c.secret_nonce, c.name, c.expires_on, c.expires_on - d.today, c.expiry_warn_days, u.reminder_at, COALESCE(u.reminder_tz, 'UTC')
-			FROM credentials c JOIN users u ON u.id = c.owner_id, (SELECT ($1::timestamptz AT TIME ZONE 'UTC')::date AS today) d
-			WHERE u.disabled_at IS NULL AND c.expiry_warned_at IS NULL AND (c.expiry_notice_at IS NULL OR c.expiry_notice_at <= $1)
-				AND c.expires_on - d.today BETWEEN 0 AND (c.expiry_warn_days + 1) / 2 + 1 AND EXISTS (SELECT 1 FROM watches w WHERE w.credential_id = c.id)
+		xs, err := r.dueAt(ctx, tx, now, `c.expiry_warned_at IS NULL AND (c.expiry_notice_at IS NULL OR c.expiry_notice_at <= $2)
 			ORDER BY c.id FOR NO KEY UPDATE OF c`, now)
 		if err != nil {
 			return err
 		}
 		var ids []string
-		var x expiring
-		var date time.Time
-		var warn int
-		var hm, tz string
-		if _, err := pgx.ForEachRow(rows, []any{&x.id, &x.owner, &x.nonce, &x.Name, &date, &x.Days, &warn, &hm, &tz}, func() error {
-			loc, err := time.LoadLocation(tz)
-			if err != nil {
-				r.log.Warn("reminder_zone_unknown", zap.String("user_id", x.owner), zap.String("tz", tz), zap.Error(err))
-				loc = time.UTC
-			}
-			if now.Before(remindAt(date, warn, hm, loc)) {
-				return nil
-			}
-			due := x
-			due.Date = date.Format(time.DateOnly)
+		for _, x := range xs {
 			ids = append(ids, x.id)
-			out[x.owner] = append(out[x.owner], due)
-			return nil
-		}); err != nil {
-			return err
+			out[x.owner] = append(out[x.owner], x)
 		}
 		if len(ids) == 0 {
 			return nil
@@ -133,6 +145,28 @@ func (r *Reminder) claim(ctx context.Context) (map[string][]expiring, error) {
 	for _, xs := range out {
 		slices.SortFunc(xs, comparePressing)
 	}
+	return out, nil
+}
+
+// stillDue reads xs, claimed from owner, again: the wait for a slot can outlast what made them due. A warning recorded
+// since does not count, as another channel of the same pass may have sent it.
+func (r *Reminder) stillDue(ctx context.Context, owner string, xs []expiring) ([]expiring, error) {
+	var out []expiring
+	err := db.InTx(ctx, r.pool, func(tx pgx.Tx) error {
+		now, err := r.clock(ctx, tx)
+		if err != nil {
+			return err
+		}
+		out, err = r.dueAt(ctx, tx, now, `c.owner_id = $2`, owner)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("check reminders: %w", err)
+	}
+	out = slices.DeleteFunc(out, func(c expiring) bool {
+		return !slices.ContainsFunc(xs, func(x expiring) bool { return x.id == c.id && x.Date == c.Date && bytes.Equal(x.nonce, c.nonce) })
+	})
+	slices.SortFunc(out, comparePressing)
 	return out, nil
 }
 
@@ -176,6 +210,14 @@ func (r *Reminder) pass(stop context.Context) {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
+				xs, err := r.stillDue(ctx, owner, xs)
+				if err != nil {
+					r.log.Info("reminder_failed", zap.String("channel_id", id), zap.Error(err))
+					return
+				}
+				if len(xs) == 0 {
+					return
+				}
 				log := r.log.With(zap.String("channel_id", id), zap.Int("credentials", len(xs)))
 				if err := r.send(ctx, id, xs); err != nil {
 					log.Info("reminder_failed", zap.Error(err))

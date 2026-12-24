@@ -138,8 +138,8 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
                   data-testid="credential-skeleton"
                   className="border-b border-line last:border-0"
                 >
-                  {SKELETON_WIDTHS.map((w) => (
-                    <td key={w} className="px-4 py-3.5">
+                  {SKELETON_WIDTHS.map((w, j) => (
+                    <td key={j} className="px-4 py-3.5">
                       <span
                         aria-hidden
                         className={cn("block h-3.5 animate-pulse rounded bg-line", w)}

@@ -298,3 +298,19 @@ from `goose_db_version`. They erase dates, days, notes and reminder settings.
   relative to today share this.
 - [exotic] During a rolling update, a new page answered by an old pod shows "Expires in undefined days" and the Settings page
   fails to render. A reload after the update fixes both.
+- [exotic] During a rolling update, a transfer served by a pod of the previous version does not clear `expiry_warned_at`, so
+  the new owner may get no reminder (badges and digest lines still show).
+- [exotic] `purgeSteps` deletes `credentials` without an `ORDER BY id` pre-lock; purging a disabled account with 2+ expiring
+  credentials at the exact moment an in-flight digest from before disable commits `recordWarned` can deadlock (`purgeUser`
+  retries once via `db.InTx`).
+- [exotic] `ReplaceForm` has no `key={credential.id}`, so changing `?replace=<idA>` directly to `?replace=<idB>` without
+  closing the dialog keeps `idA`'s form state (no UI link navigates between two open replace dialogs).
+- [style] `rotateSecret` runs `UPDATE watches ... WHERE id = ANY($1)` even when no unpaused watch uses the credential, firing
+  `watches_work_notify` for zero rows.
+- [exotic] If a user postpones their reminder time while a claimed reminder waits behind the 8-slot semaphore (a 5-minute
+  window at most), `stillDue` skips it, but `claim` already moved `expiry_notice_at` an hour ahead and `PATCH /me` does not
+  clear it, so the reminder can leave up to an hour after the new time.
+- [test] `stillDue`'s `x.Date == c.Date` filter and multi-channel pass behaviour (ignoring `expiry_warned_at` across channels
+  of one pass) were verified by hand during review rather than added as separate cases in `TestReminderCheckedAfterWait`.
+- [style] `claim` still sorts each owner's slice with `comparePressing` before `pass` passes it to `stillDue`, which ignores
+  the input order and sorts its own result.

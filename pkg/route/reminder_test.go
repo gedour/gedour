@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -374,6 +375,65 @@ func TestReminderTalkHeld(t *testing.T) {
 			}
 			if tt.want == 1 && !strings.HasPrefix(text, "**Credential expiry**\nCredential gh expires in 7 days") {
 				t.Errorf("%q", text)
+			}
+		})
+	}
+}
+
+// 023-AC37, 023-AC44, 023-AC46: an owner whose turn comes after other sends is checked again: what changed meanwhile stops its reminder.
+func TestReminderCheckedAfterWait(t *testing.T) {
+	for name, change := range map[string]string{
+		"disabled owner": `UPDATE users SET disabled_at = now() WHERE id = $1`,
+		"later time":     `UPDATE users SET reminder_at = '23:00' WHERE id = $1`,
+		"replaced":       `UPDATE credentials SET secret_nonce = '\x01' WHERE owner_id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newDigestEnv(t)
+			started, release := make(chan string, reminderParallel+1), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var m tgMessage
+				_ = json.NewDecoder(r.Body).Decode(&m)
+				started <- m.Text
+				<-release
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(unblock)
+			e.tg = srv.URL
+			waiting := map[string]string{}
+			for i := range reminderParallel + 1 {
+				cred := fmt.Sprintf("c%d", i)
+				o := e.user(t, "owner-"+cred)
+				e.digestRule(t, o, nil, "", e.tgChannel(t, o))
+				e.dated(t, o, cred, "2027-01-15")
+				waiting[cred] = o
+			}
+			now := instant(t, "2027-01-08T14:30:00Z")
+			r := e.reminder(t, e.pool, &now)
+			done := make(chan struct{})
+			go func() { r.pass(context.Background()); close(done) }()
+			// Every slot is taken: the owner left is the one that waits, whichever it is.
+			for range reminderParallel {
+				text := <-started
+				maps.DeleteFunc(waiting, func(cred, _ string) bool { return strings.Contains(text, "Credential "+cred+" ") })
+			}
+			if len(waiting) != 1 {
+				t.Fatalf("waiting: %v", waiting)
+			}
+			for _, o := range waiting {
+				e.sql(t, change, o)
+			}
+			unblock()
+			<-done
+			if len(started) != 0 {
+				t.Errorf("sent after the change: %q", <-started)
+			}
+			warned := e.warned(t)
+			for cred := range waiting {
+				if len(warned) != reminderParallel || slices.Contains(warned, cred) {
+					t.Errorf("warned %v, %s was waiting", warned, cred)
+				}
 			}
 		})
 	}

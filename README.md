@@ -153,9 +153,9 @@ The compose realm (`deploy/keycloak/realm.json`) is set up this way.
   (a transfer back restores routing).
   Audited as `watch.transfer` (owners, credential; never the secret).
 - Purge (disabled accounts only): one transaction deletes the account's watches, channels, rules,
-  scripts, credentials, API keys and inbox, and blanks its email and name. It also takes its watches out of
-  the rules other users still hold on them after a transfer, and deletes those left with no watch; the
-  confirmation lists them. The account row stays
+  scripts, credentials, API keys and inbox, blanks its email and name, and resets its reminder time and zone. It also
+  takes its watches out of the rules other users still hold on them after a transfer, and deletes those left with no
+  watch; the confirmation lists them. The account row stays
   as "purged", with its provider subject, so the same person stays refused at sign-in. The audit log is
   append-only and untouched: entries written before the purge (such as the account's creation) keep
   what they recorded. Audited as `user.purge` with the deleted counts, never the email or name.
@@ -465,8 +465,8 @@ credential. For a credential that at least one watch uses, you also get:
   secret, the date or the owner last changed. A digest with no event to list is not sent, so a quiet week would otherwise
   hide it.
 
-The reminder goes to the channels of your digest rules, or of all your rules when none of those takes a digest, at the
-time and in the zone set under Settings > Expiry reminders (14:30 UTC until you save one), by 00:00 UTC on the date at the latest, and at once when that time has passed. One accepted channel is
+The reminder goes to the channels of your enabled digest rules, or of all your enabled rules when none of those takes a
+digest, at the time and in the zone set under Settings > Expiry reminders (14:30 UTC until you save one), by 00:00 UTC on the date at the latest, and at once when that time has passed. One accepted channel is
 enough; when all fail, it is tried again each hour until the end of the expiry date. Webhook and script channels never
 get it. Everyone who reads a channel sees the credential's name and date.
 
@@ -624,12 +624,14 @@ Nextcloud 32 or later is required for gedour to stay under Nextcloud's 401 throt
   (`dead`, shown as Failed) with the reason; fix the channel, then retry the delivery by hand. Anything else,
   other 2xx, 400, 429, 5xx and timeouts included, follows the retry policy above. Redirects are not followed.
 - Nextcloud throttles every bot of an IP after repeated 401s. A 401 pauses that channel for 30 minutes or until
-  it is edited: its deliveries wait without using an attempt. One Talk request per channel runs at a time, about
+  it is edited: its deliveries wait without using an attempt. One Talk delivery per channel runs at a time, about
   one message per second. "Send test" and a manual retry of the refused delivery stay direct.
+  An [expiry reminder](#expiry-dates) skips a channel that is paused or has a delivery being sent. Its own 401 pauses
+  nothing, and a delivery can start while a reminder is being sent.
   A repair made only on the Nextcloud side can wait up to 30 minutes unless the channel is edited.
 - Nextcloud 32 or later is required for this to hold: it answers 429 past 10 failures in 30 minutes, and it takes
-  11 broken channels on one IP to get there. Older servers slow bot posts past gedour's timeout at 7 failures in
-  12 hours, which one broken channel reaches in about 3 hours.
+  11 broken channels on one IP to get there with deliveries alone, fewer when expiry reminders fail too. Older servers
+  slow bot posts past gedour's timeout at 7 failures in 12 hours, which one broken channel reaches in about 3 hours.
 - To exempt gedour's outgoing IP, add it to the Brute-force IP whitelist in Nextcloud's security settings; that
   removes the protection for this IP, for every login attempt from it.
 - https is required, and http only for hosts in `GEDOUR_ALLOW_HTTP_HOSTS`. Same SSRF guard as webhooks: a

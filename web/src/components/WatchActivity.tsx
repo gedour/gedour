@@ -22,6 +22,7 @@ import {
   type MRState,
   type PRState,
   type ReleaseState,
+  releasesGap,
   type SchedulesState,
   type TagState,
 } from "@/lib/watchState";
@@ -290,18 +291,35 @@ export function StatePanel({ watch }: { watch: Watch }) {
         <p className="text-xs text-muted">
           Current state, observed <Timestamp at={current.observed_at} />
         </p>
-        <StateView kind={watch.kind} state={current.state} />
+        <StateView kind={watch.kind} state={current.state} config={watch.config} />
       </div>
       <StateHistory watch={watch} states={query.data} />
     </div>
   );
 }
 
-export function StateView({ kind, state }: { kind: Watch["kind"]; state: unknown }) {
+const GAP_TEXT = {
+  off: "Releases are not watched.",
+  "last-run": "Releases were not watched at the last successful run.",
+};
+const GAP_LINE = {
+  off: "releases not watched",
+  "last-run": "releases not watched at the last successful run",
+};
+
+export function StateView({
+  kind,
+  state,
+  config,
+}: {
+  kind: Watch["kind"];
+  state: unknown;
+  config: Watch["config"];
+}) {
   switch (kind) {
     case "github_repo":
     case "gitlab_release":
-      return <ReleaseTable state={state as ReleaseState} />;
+      return <ReleaseTable state={state as ReleaseState} gap={releasesGap(state, config)} />;
     case "github_pr":
       return <PRSummary state={state as PRState} />;
     case "github_issue":
@@ -317,7 +335,8 @@ export function StateView({ kind, state }: { kind: Watch["kind"]; state: unknown
   }
 }
 
-function ReleaseTable({ state }: { state: ReleaseState }) {
+function ReleaseTable({ state, gap }: { state: ReleaseState; gap: keyof typeof GAP_TEXT | null }) {
+  if (gap) return <p className="text-sm text-muted">{GAP_TEXT[gap]}</p>;
   const releases = state.releases ?? [];
   if (releases.length === 0) return <p className="text-sm text-muted">No releases upstream.</p>;
   return (
@@ -645,15 +664,22 @@ function StateHistory({ watch, states }: { watch: Watch; states: StateSnapshot[]
         aria-label="State history"
         className="divide-y divide-line rounded-lg border border-line text-sm"
       >
-        {states.map((s, i) => (
-          <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-            <span className="w-28 shrink-0 text-xs text-muted">
-              <Timestamp at={s.observed_at} />
-            </span>
-            <span className="min-w-0 flex-1">{stateLine(watch.kind, s.state)}</span>
-            {i === 0 && <span className={cn(badge, TONE_CLASS.release)}>current</span>}
-          </li>
-        ))}
+        {states.map((s, i) => {
+          // Only the current row reads against today's config; older rows keep what their run saw.
+          const gap =
+            i === 0 && watch.kind === "github_repo" ? releasesGap(s.state, watch.config) : null;
+          return (
+            <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+              <span className="w-28 shrink-0 text-xs text-muted">
+                <Timestamp at={s.observed_at} />
+              </span>
+              <span className="min-w-0 flex-1">
+                {gap ? GAP_LINE[gap] : stateLine(watch.kind, s.state)}
+              </span>
+              {i === 0 && <span className={cn(badge, TONE_CLASS.release)}>current</span>}
+            </li>
+          );
+        })}
       </ol>
     </div>
   );

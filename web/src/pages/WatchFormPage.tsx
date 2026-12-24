@@ -14,6 +14,7 @@ import {
   describeSchedule,
   fromConfig,
   FIELDS,
+  isChecked,
   KINDS,
   kindInfo,
   SCHEDULE_PRESETS,
@@ -122,7 +123,7 @@ export function WatchForm({ initial }: { initial?: Watch }) {
     changeKind(r.kind);
     // The pasted target replaces every field of its kind, so nothing stale from an earlier paste stays.
     const next: FormValues = { ...values };
-    for (const f of FIELDS[r.kind]) next[f.key] = f.type === "checkbox" ? false : "";
+    for (const f of FIELDS[r.kind]) next[f.key] = f.type === "checkbox" ? f.defaultOn === true : "";
     setValues({ ...next, ...fromConfig(r.config) });
     if (!nameTouched) setName(targetSummary(r));
     setErrors({});
@@ -300,7 +301,7 @@ export function WatchForm({ initial }: { initial?: Watch }) {
                 <label className="flex items-center gap-2 text-sm">
                   <input
                     type="checkbox"
-                    checked={values[f.key] === true}
+                    checked={isChecked(f, values[f.key])}
                     onChange={(e) => setValue(f.key, e.target.checked)}
                     aria-describedby={describedBy}
                     className="size-4 accent-beacon"

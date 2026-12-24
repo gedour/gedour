@@ -642,9 +642,10 @@ test("rules on release notes route the right releases", async ({ page }) => {
   for (const { id } of watches) await call("DELETE", `/api/v1/watches/${id}`);
 });
 
-// 008-AC5, 008-AC6, 008-AC14, 011-AC2, 011-AC3: all boxes on, the baseline is quiet; fixture B's new issue, PR and
-// discussion show in the timeline, a rule on the labels sends the issue, not the PR, and a rule on the type the discussion.
-test("a repository watch reports new issues, PRs and discussions", async ({ page }) => {
+// 008-AC5, 008-AC6, 008-AC14, 011-AC2, 011-AC3, 022-AC2, 022-AC3, 022-AC11, 022-AC16: all boxes on, the baseline is
+// quiet; fixture B's new issue, PR, discussion and advisories show in the timeline, a rule on the labels sends the
+// issue, not the PR, a rule on the type the discussion, and a rule on the severity the new advisory.
+test("a repository watch reports new issues, PRs, discussions and advisories", async ({ page }) => {
   const t = tag();
   await page.goto("/inbox");
   await setFixture(page, "a");
@@ -663,6 +664,7 @@ test("a repository watch reports new issues, PRs and discussions", async ({ page
         new_issues: true,
         new_prs: true,
         new_discussions: true,
+        advisories: true,
       },
     });
     expect(res.status()).toBe(201);
@@ -699,6 +701,15 @@ test("a repository watch reports new issues, PRs and discussions", async ({ page
     expect(discRule.status()).toBe(201);
     created.unshift(`/api/v1/rules/${((await discRule.json()) as { id: string }).id}`);
 
+    // 022-AC9: the DoD rule, on the severity.
+    const critical = await call("POST", "/api/v1/rules", {
+      name: `Critical ${t}`,
+      watch_id: id,
+      filter: 'event.payload.severity == "critical"',
+    });
+    expect(critical.status()).toBe(201);
+    created.unshift(`/api/v1/rules/${((await critical.json()) as { id: string }).id}`);
+
     await setFixture(page, "b");
     await page.goto(`/watches/${id}`);
     await expect(page.getByText("No changes yet")).toBeVisible();
@@ -708,6 +719,8 @@ test("a repository watch reports new issues, PRs and discussions", async ({ page
       .click();
     await expect(page.getByRole("list", { name: "Events" }).getByRole("listitem")).toHaveText(
       [
+        /Advisory GHSA-f2f3-q4q5-w6w7 \(CVE-2026-1234, critical\)/,
+        /CVE-2026-90002 assigned to advisory GHSA-j2j3-m4m5-r6r7/,
         /Discussion #9515 opened by alice-q/,
         /PR #9514 opened by dependabot\[bot\]/,
         /Issue #9513 opened by alice-q/,
@@ -721,16 +734,20 @@ test("a repository watch reports new issues, PRs and discussions", async ({ page
     const routed = async () =>
       (
         (await (await call("GET", "/api/v1/inbox?state=all&limit=200")).json()).items as {
-          event: { type: string; payload: { number?: number } };
+          event: { type: string; payload: { number?: number; ghsa_id?: string } };
           watch: { id: string };
         }[]
       )
         .filter((i) => i.watch.id === id)
-        .map((i) => `${i.event.type} ${i.event.payload.number}`)
+        .map((i) => `${i.event.type} ${i.event.payload.number ?? i.event.payload.ghsa_id}`)
         .sort();
     await expect
       .poll(routed, { timeout: 15_000 })
-      .toEqual(["discussion.opened 9515", "issue.opened 9513"]);
+      .toEqual([
+        "advisory.published GHSA-f2f3-q4q5-w6w7",
+        "discussion.opened 9515",
+        "issue.opened 9513",
+      ]);
     const discussion = (
       (await (await call("GET", "/api/v1/inbox?state=all&limit=200")).json()).items as {
         event: { id: number; type: string };
@@ -760,12 +777,76 @@ test("a repository watch reports new issues, PRs and discussions", async ({ page
     await page.getByRole("button", { name: /Issue #9513 opened by alice-q/ }).click();
     const panel = page.getByRole("complementary", { name: "Issue #9513 opened by alice-q" });
     await expect(panel.getByRole("region", { name: "Details" })).toContainText("bug, enhancement");
+    // 022-AC16: the advisory's rows, its vulnerabilities as lines, its description collapsed.
+    await page.getByRole("button", { name: /Advisory GHSA-f2f3-q4q5-w6w7/ }).click();
+    const advisory = page.getByRole("complementary", {
+      name: "Advisory GHSA-f2f3-q4q5-w6w7 (CVE-2026-1234, critical)",
+    });
+    const rows = advisory.getByRole("region", { name: "Details" });
+    await expect(rows).toContainText("Remote code execution through crafted session data");
+    await expect(rows).toContainText("CWE-502");
+    // One line per entry: innerText keeps the line breaks toContainText would collapse.
+    const vulns = rows
+      .getByText("vulnerabilities", { exact: true })
+      .locator("xpath=following-sibling::dd[1]");
+    expect((await vulns.innerText()).split("\n")).toEqual([
+      "example.com/app (go): < 1.2.3, patched in 1.2.3",
+      "example.com/app (go): >= 1.3.0, < 1.3.4, patched in 1.3.4",
+    ]);
+    await expect(rows).not.toContainText("{");
+    const description = advisory.locator("details");
+    await expect(description).not.toHaveAttribute("open");
+    await description.getByText("Description").click();
+    await expect(advisory.getByText(/unsafe deserializer/)).toBeVisible();
   } finally {
     // Alice's inbox is back as it was for a retry or a rerun.
     await setFixture(page, "a");
     for (const path of created) {
       expect.soft((await call("DELETE", path)).ok(), path).toBe(true);
     }
+  }
+});
+
+// 022-AC14, 022-AC16: releases off and new_issues on, fixtures A then B show the new issue and no release event,
+// and the state view never says the upstream has no releases.
+test("a repository watch with releases off reports issues only", async ({ page }) => {
+  const t = tag();
+  await page.goto("/inbox");
+  await setFixture(page, "a");
+  const call = await api(page);
+  let path = "";
+  try {
+    const res = await call("POST", "/api/v1/watches", {
+      // Not "No releases": the page check below must not match the watch's own name.
+      name: `Issues only ${t}`,
+      kind: "github_repo",
+      schedule: "1h",
+      config: { repo: "cli/cli", api_url: UPSTREAM, releases: false, new_issues: true },
+    });
+    expect(res.status()).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    path = `/api/v1/watches/${id}`;
+    await expect
+      .poll(async () => (await (await call("GET", path)).json()).last_status, { timeout: 15_000 })
+      .toBe("ok");
+    await setFixture(page, "b");
+    await page.goto(`/watches/${id}`);
+    await page
+      .getByRole("region", { name: "Status" })
+      .getByRole("button", { name: "Run now" })
+      .click();
+    await expect(page.getByRole("list", { name: "Events" }).getByRole("listitem")).toHaveText(
+      [/Issue #9513 opened by alice-q/],
+      { timeout: 15_000 },
+    );
+    const events = (await (await call("GET", `${path}/events`)).json()).items as { type: string }[];
+    expect(events.map((e) => e.type)).toEqual(["issue.opened"]);
+    await page.getByRole("tab", { name: "State" }).click();
+    await expect(page.getByText("Releases are not watched.")).toBeVisible();
+    await expect(page.getByRole("main")).not.toContainText(/no releases|0 releases/i);
+  } finally {
+    await setFixture(page, "a");
+    if (path) expect.soft((await call("DELETE", path)).ok(), path).toBe(true);
   }
 });
 

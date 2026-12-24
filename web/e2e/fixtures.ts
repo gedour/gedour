@@ -160,3 +160,42 @@ export async function addDevice(page: Page, label: string) {
   expect(res.status()).toBe(201);
   return name;
 }
+
+/** The advisory routeAdvisoryInbox serves: its summary is the button and panel name. */
+export const ROUTED_ADVISORY = "Advisory GHSA-e2e0-a11y-375p (CVE-2026-1234, critical)";
+
+/**
+ * 022-AC16: serves the newest inbox item as an advisory.published with the widest rows the panel shows: a long
+ * vector and package names, several vulnerabilities. In the browser only: the user's real inbox stays as it is.
+ */
+export async function routeAdvisoryInbox(page: Page) {
+  await page.route("**/api/v1/inbox?*", async (route) => {
+    const res = await route.fetch();
+    const body = (await res.json()) as { items: { event: { type: string; payload: object } }[] };
+    const first = body.items[0];
+    if (first) {
+      first.event.type = "advisory.published";
+      first.event.payload = {
+        ghsa_id: "GHSA-e2e0-a11y-375p",
+        cve_id: "CVE-2026-1234",
+        severity: "critical",
+        summary: "Remote code execution through crafted session data in the example application",
+        url: "https://github.com/example/app/security/advisories/GHSA-e2e0-a11y-375p",
+        published_at: "2026-11-04T10:00:00Z",
+        cvss_score: 9.8,
+        cvss_vector:
+          "CVSS:4.0/" + "AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H/".repeat(6),
+        cwes: ["CWE-502", "CWE-20", "CWE-400"],
+        vulnerabilities: Array.from({ length: 5 }, (_, i) => ({
+          package: `example.com/${"averyveryverylongmodulename".repeat(3)}/v${i}`,
+          ecosystem: "go",
+          vulnerable: `>= 1.${i}.0, < 1.${i}.4`,
+          patched: i === 4 ? "" : `1.${i}.4`,
+        })),
+        body: "Session data is decoded with an unsafe deserializer.\n\n" + "y".repeat(4 << 10),
+        cves: ["CVE-2026-1234", "CVE-2026-90004"],
+      };
+    }
+    await route.fulfill({ response: res, json: body });
+  });
+}

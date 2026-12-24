@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -131,17 +132,22 @@ func TestEnvOfDefaults(t *testing.T) {
 		payload map[string]any
 		cves    any
 		body    any
+		score   any
 	}{
-		{"nil payload", nil, []any{}, ""},
-		{"absent", map[string]any{"tag": "v1"}, []any{}, ""},
-		{"null", map[string]any{"cves": nil, "body": nil}, []any{}, ""},
-		{"set", map[string]any{"cves": []any{"x"}, "body": "notes"}, []any{"x"}, "notes"},
-		{"another type", map[string]any{"cves": "x", "body": 3.0}, "x", 3.0},
+		{"nil payload", nil, []any{}, "", 0.0},
+		{"absent", map[string]any{"tag": "v1"}, []any{}, "", 0.0},
+		{"null", map[string]any{"cves": nil, "body": nil, "cvss_score": nil}, []any{}, "", 0.0},
+		{"set", map[string]any{"cves": []any{"x"}, "body": "notes", "cvss_score": 9.8}, []any{"x"}, "notes", 9.8},
+		{"another type", map[string]any{"cves": "x", "body": 3.0, "cvss_score": "9"}, "x", 3.0, "9"},
 	} {
 		before := fmt.Sprint(tt.payload)
 		got := envOf(watch.Event{Payload: tt.payload}, WatchRef{}).Event.Payload
 		if !reflect.DeepEqual(got["cves"], tt.cves) || !reflect.DeepEqual(got["body"], tt.body) {
 			t.Errorf("%s: cves %#v, body %#v", tt.name, got["cves"], got["body"])
+		}
+		// 022-AC9: cvss_score defaults like the notes fields, and a set score stays.
+		if want := tt.score; !reflect.DeepEqual(got["cvss_score"], want) {
+			t.Errorf("%s: cvss_score %#v, want %#v", tt.name, got["cvss_score"], want)
 		}
 		if after := fmt.Sprint(tt.payload); after != before {
 			t.Errorf("%s: the event's payload became %s", tt.name, after)
@@ -284,4 +290,64 @@ func TestRoutingBlocksNothing(t *testing.T) {
 	}
 	took := <-routing
 	t.Logf("router held %s; a run of each watch and a delivery took %s meanwhile", took, others)
+}
+
+// 022-AC9: rules on the advisory fields route the fixture advisory; one on cvss_score or cves routes a release
+// citing the CVE, and none fails on the events that lack the fields.
+func TestRoutingOnAdvisories(t *testing.T) {
+	up := testupstream.New()
+	up.SetFixture("b")
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	g, _ := netguard.New([]string{"127.0.0.0/8"})
+	f := &collect.Fetcher{Client: g.Client(netguard.Options{Timeout: 5 * time.Second, HTTPHosts: []string{"127.0.0.1"}}),
+		UserAgent: "gedour/test", HTTPHosts: []string{"127.0.0.1"}}
+	cfg := fmt.Sprintf(`{"repo":"example/app","api_url":%q,"advisories":true}`, srv.URL)
+	if _, err := collect.Collectors()["github_repo"].Collect(t.Context(), f, json.RawMessage(cfg), nil); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(f.Advisories["GHSA-f2f3-q4q5-w6w7"].Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv(t)
+	type want struct {
+		user              string
+		advisory, rel, pr bool
+	}
+	var wants []want
+	ids := map[string]int64{}
+	for i, tt := range []struct {
+		filter            string
+		advisory, rel, pr bool
+	}{
+		{`event.payload.severity == "critical"`, true, false, false},
+		{`"CVE-2026-1234" in event.payload.cves`, true, true, false},
+		{`event.payload.cvss_score >= 9`, true, false, false},
+		{`event.payload.cvss_score >= 9 || "CVE-2026-1234" in event.payload.cves`, true, true, false},
+		{`event.payload.cvss_score == 0`, false, true, true},
+	} {
+		user := e.user(t, fmt.Sprintf("u%d", i))
+		w := e.watch(t, user)
+		var id int64
+		e.scalar(t, &id, `INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, 'advisory.published', $2, 'a') RETURNING id`, w, payload)
+		ids[user+"advisory"] = id
+		ids[user+"rel"] = e.noteEvent(t, w, "v1", "Fixes CVE-2026-1234.", `["CVE-2026-1234"]`)
+		ids[user+"pr"] = e.event(t, w, "pr.state_changed", "pr")
+		e.rule(t, user, nil, tt.filter)
+		wants = append(wants, want{user, tt.advisory, tt.rel, tt.pr})
+	}
+	core, logs := observer.New(zap.WarnLevel)
+	routeAll(t, NewRouter(e.pool, zap.New(core), e.m, wake.NewLoop("router", 10*time.Millisecond, nil, nil)))
+	if n := logs.FilterMessage("rule_eval_failed").Len(); n != 0 {
+		t.Errorf("%d rule_eval_failed: %v", n, logs.All())
+	}
+	for i, w := range wants {
+		for kind, on := range map[string]bool{"advisory": w.advisory, "rel": w.rel, "pr": w.pr} {
+			n := e.count(t, `SELECT count(*) FROM inbox_items WHERE user_id = $1 AND event_id = $2`, w.user, ids[w.user+kind])
+			if (n == 1) != on {
+				t.Errorf("rule %d on %s: %d items, want match %v", i, kind, n, on)
+			}
+		}
+	}
 }

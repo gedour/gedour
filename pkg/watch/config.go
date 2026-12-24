@@ -70,7 +70,13 @@ type GitHubRepoConfig struct {
 	NewIssues      bool `json:"new_issues,omitempty"`
 	NewPRs         bool `json:"new_prs,omitempty"`
 	NewDiscussions bool `json:"new_discussions,omitempty"`
+	Advisories     bool `json:"advisories,omitempty"`
+	// Releases is stored only when false (Config drops true): writing true into every config would make an unchanged save a change.
+	Releases *bool `json:"releases,omitempty"`
 }
+
+// ReleasesOn reports the releases box, on unless stored false.
+func (c GitHubRepoConfig) ReleasesOn() bool { return c.Releases == nil || *c.Releases }
 
 // GitHubPRConfig is the normalized config of a github_pr watch.
 type GitHubPRConfig struct {
@@ -161,7 +167,7 @@ func targetOf(cfg map[string]any) (field, raw string) {
 }
 
 // boxKeys only add requests to the same target: changing them is no retarget.
-var boxKeys = []string{"new_issues", "new_prs", "new_discussions"}
+var boxKeys = []string{"new_issues", "new_prs", "new_discussions", "advisories"}
 
 // thresholdKeys change how a github_schedules state reads, not where it comes from: a retarget would re-report every broken workflow.
 var thresholdKeys = []string{"alive_on", "missed_runs", "warn_days", "auto_enable"}
@@ -175,6 +181,8 @@ func sameTarget(a, b map[string]any) bool {
 		}
 		// Not in boxKeys: reactions before the first run only shift the baseline, so checking it is not due now.
 		delete(out, "reactions")
+		// Not in boxKeys either: releases is on when absent, off when false.
+		delete(out, "releases")
 		return out
 	}
 	return reflect.DeepEqual(strip(a), strip(b))
@@ -182,6 +190,9 @@ func sameTarget(a, b map[string]any) bool {
 
 // boxChecked reports a box going from off to on: the run that baselines it must come before the items it should report.
 func boxChecked(before, next map[string]any) bool {
+	if before["releases"] == false && next["releases"] != false {
+		return true
+	}
 	for _, k := range boxKeys {
 		if next[k] == true && before[k] != true {
 			return true
@@ -248,6 +259,11 @@ func (v validator) Config(kind string, raw map[string]any) (map[string]any, []er
 	case *GitHubRepoConfig:
 		c.Repo = v.repo(c.Repo, fe)
 		c.APIURL = v.url("api_url", c.APIURL, defaultGitHubAPI, fe)
+		if c.ReleasesOn() {
+			c.Releases = nil
+		} else if !c.NewIssues && !c.NewPRs && !c.NewDiscussions && !c.Advisories {
+			fe.add("releases", "check releases or another box: the watch would watch nothing", false)
+		}
 	case *GitHubPRConfig:
 		c.Repo = v.repo(c.Repo, fe)
 		c.APIURL = v.url("api_url", c.APIURL, defaultGitHubAPI, fe)

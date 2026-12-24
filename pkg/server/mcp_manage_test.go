@@ -559,6 +559,17 @@ func TestMCPManageCredentialConfig(t *testing.T) {
 				if got := m.watchConfig(t, w.ID); got["new_issues"] != true {
 					t.Fatalf("%v", got)
 				}
+				// 022-AC14: the releases box too, both ways.
+				for _, releases := range []bool{false, true} {
+					boxed["releases"] = releases
+					if res := m.manage(t, alice, "update_watch", map[string]any{"id": w.ID, "config": boxed}); res.IsError {
+						t.Fatalf("releases %v by key: %+v", releases, res)
+					}
+					// Stored only when off, and then exactly false.
+					if got, has := m.watchConfig(t, w.ID)["releases"]; has == releases || (has && got != false) {
+						t.Fatalf("releases %v stored as %v", releases, got)
+					}
+				}
 			}
 			var got watchJSON
 			m.mustCall(t, alice, http.MethodGet, "/api/v1/watches/"+w.ID, nil, http.StatusOK, &got)

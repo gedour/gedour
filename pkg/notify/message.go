@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"time"
 )
@@ -201,6 +202,19 @@ func summarize(e Event) string {
 		return pr + " opened by " + str(p["author"])
 	case "discussion.opened":
 		return discussion + " opened by " + str(p["author"])
+	case "advisory.published":
+		var tags []string
+		for _, s := range []string{str(p["cve_id"]), str(p["severity"])} {
+			if s != "" {
+				tags = append(tags, s)
+			}
+		}
+		if len(tags) == 0 {
+			return "Advisory " + str(p["ghsa_id"])
+		}
+		return "Advisory " + str(p["ghsa_id"]) + " (" + strings.Join(tags, ", ") + ")"
+	case "advisory.cve_assigned":
+		return str(p["cve_id"]) + " assigned to advisory " + str(p["ghsa_id"])
 	case "issue.reacted", "pr.reacted", "discussion.reacted":
 		return reacted(e)
 	case "mr.approval_changed":
@@ -277,6 +291,10 @@ func Format(d Delivery) Message {
 		m.Detail = str(d.Event.Payload["message"])
 	case d.Event.Type == "pr.commented" || d.Event.Type == "issue.commented" || d.Event.Type == "discussion.commented":
 		m.Detail = str(d.Event.Payload["excerpt"])
+	case d.Event.Type == "advisory.published":
+		m.Detail = advisoryDetail(d.Event.Payload)
+	case d.Event.Type == "advisory.cve_assigned":
+		m.Detail = str(d.Event.Payload["summary"])
 	case str(d.Event.Payload["reenable_error"]) != "":
 		m.Detail = "Re-enable failed: " + str(d.Event.Payload["reenable_error"])
 	case str(d.Event.Payload["title"]) != "":
@@ -291,6 +309,33 @@ func Format(d Delivery) Message {
 	m.Title = oneLine(m.Title)
 	m.Detail = oneLine(m.Detail)
 	return m
+}
+
+// maxFixedIn is how many patched versions an advisory's detail lists before "and N more".
+const maxFixedIn = 5
+
+// advisoryDetail reads "<summary>. Fixed in 1.2.3, 1.3.4", either part left out when empty.
+func advisoryDetail(p map[string]any) string {
+	vulns, _ := p["vulnerabilities"].([]any)
+	var fixed []string
+	for _, v := range vulns {
+		m, _ := v.(map[string]any)
+		if s := str(m["patched"]); s != "" && !slices.Contains(fixed, s) {
+			fixed = append(fixed, s)
+		}
+	}
+	var parts []string
+	if s := str(p["summary"]); s != "" {
+		parts = append(parts, s)
+	}
+	if len(fixed) > 0 {
+		in := "Fixed in " + strings.Join(fixed[:min(len(fixed), maxFixedIn)], ", ")
+		if len(fixed) > maxFixedIn {
+			in += fmt.Sprintf(" and %d more", len(fixed)-maxFixedIn)
+		}
+		parts = append(parts, in)
+	}
+	return strings.Join(parts, ". ")
 }
 
 func oneLine(s string) string {

@@ -8,6 +8,8 @@ import {
   expect,
   gate,
   pickWatch,
+  ROUTED_ADVISORY,
+  routeAdvisoryInbox,
   SEED,
   test,
   UPSTREAM,
@@ -155,6 +157,27 @@ test("the inbox panel fits 375 px with 64 KiB of notes", async ({ page }) => {
     .first()
     .evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
   expect(details.scroll).toBeLessThanOrEqual(details.client);
+  await expectNoHorizontalScroll(page);
+});
+
+// 022-AC16: an advisory's panel at 375 px, with a long vector, long package names and several vulnerabilities,
+// its description closed then open.
+test("the inbox panel fits 375 px with an advisory", async ({ page }) => {
+  await routeAdvisoryInbox(page);
+  await page.goto("/inbox?state=all");
+  await page.getByRole("button", { name: ROUTED_ADVISORY }).tap();
+  // Narrow screens open the panel as a modal dialog, not the wide-screen aside.
+  const panel = page.getByRole("dialog", { name: ROUTED_ADVISORY });
+  const rows = panel.getByRole("region", { name: "Details" });
+  await expect(rows).toContainText("CVSS:4.0/");
+  await expect(rows).toContainText("v4 (go): >= 1.4.0, < 1.4.4, no patch");
+  await expectNoHorizontalScroll(page);
+  expect(await rows.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const description = panel.locator("details");
+  await expect(description).not.toHaveAttribute("open");
+  await description.getByText("Description").tap();
+  await expect(panel.locator("details[open] pre")).toBeVisible();
+  expect(await description.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expectNoHorizontalScroll(page);
 });
 

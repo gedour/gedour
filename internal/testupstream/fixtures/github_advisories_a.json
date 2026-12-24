@@ -1,0 +1,301 @@
+[
+  {
+    "ghsa_id": "GHSA-j2j3-m4m5-r6r7",
+    "cve_id": null,
+    "url": "https://api.github.com/repos/example/app/security-advisories/GHSA-j2j3-m4m5-r6r7",
+    "html_url": "https://github.com/example/app/security/advisories/GHSA-j2j3-m4m5-r6r7",
+    "summary": "Unbounded memory use when parsing headers",
+    "description": "A request with many small headers makes the server allocate without limit.",
+    "severity": "medium",
+    "author": null,
+    "publisher": {
+      "login": "example-maintainer",
+      "id": 1001,
+      "type": "User"
+    },
+    "identifiers": [
+      {
+        "value": "GHSA-j2j3-m4m5-r6r7",
+        "type": "GHSA"
+      }
+    ],
+    "state": "published",
+    "created_at": "2026-08-01T09:00:00Z",
+    "updated_at": "2026-10-20T08:30:00Z",
+    "published_at": "2026-10-20T08:30:00Z",
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "go",
+          "name": "example.com/app"
+        },
+        "vulnerable_version_range": ">= 2.0.0, < 2.1.2",
+        "patched_versions": "2.1.2",
+        "vulnerable_functions": []
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+        "score": 5.3
+      },
+      "cvss_v4": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    },
+    "cwes": [
+      {
+        "cwe_id": "CWE-400",
+        "name": "Uncontrolled Resource Consumption"
+      }
+    ],
+    "cwe_ids": [
+      "CWE-400"
+    ],
+    "credits": [],
+    "credits_detailed": [],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null
+  },
+  {
+    "ghsa_id": "GHSA-c2c3-p4p5-q6q7",
+    "cve_id": "CVE-2026-90001",
+    "url": "https://api.github.com/repos/example/app/security-advisories/GHSA-c2c3-p4p5-q6q7",
+    "html_url": "https://github.com/example/app/security/advisories/GHSA-c2c3-p4p5-q6q7",
+    "summary": "Path traversal in the static file handler",
+    "description": "The static file handler resolves `..` segments before the root check.\n\nPatched in 2.0.1.",
+    "severity": "high",
+    "author": null,
+    "publisher": {
+      "login": "example-maintainer",
+      "id": 1001,
+      "type": "User"
+    },
+    "identifiers": [
+      {
+        "value": "GHSA-c2c3-p4p5-q6q7",
+        "type": "GHSA"
+      },
+      {
+        "value": "CVE-2026-90001",
+        "type": "CVE"
+      }
+    ],
+    "state": "published",
+    "created_at": "2026-08-01T09:00:00Z",
+    "updated_at": "2026-09-01T12:00:00Z",
+    "published_at": "2026-09-01T12:00:00Z",
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "go",
+          "name": "example.com/app"
+        },
+        "vulnerable_version_range": "< 2.0.1",
+        "patched_versions": "2.0.1",
+        "vulnerable_functions": []
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "score": 7.5
+      },
+      "cvss_v4": {
+        "vector_string": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+        "score": 8.7
+      }
+    },
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    },
+    "cwes": [
+      {
+        "cwe_id": "CWE-22",
+        "name": "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"
+      }
+    ],
+    "cwe_ids": [
+      "CWE-22"
+    ],
+    "credits": [],
+    "credits_detailed": [],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null
+  },
+  {
+    "ghsa_id": "GHSA-x2x3-w4w5-h6h7",
+    "cve_id": null,
+    "url": "https://api.github.com/repos/example/app/security-advisories/GHSA-x2x3-w4w5-h6h7",
+    "html_url": "https://github.com/example/app/security/advisories/GHSA-x2x3-w4w5-h6h7",
+    "summary": "Embargoed: authentication bypass",
+    "description": "Not public yet. CVE-2026-90009.",
+    "severity": "critical",
+    "author": null,
+    "publisher": null,
+    "identifiers": [
+      {
+        "value": "GHSA-x2x3-w4w5-h6h7",
+        "type": "GHSA"
+      }
+    ],
+    "state": "draft",
+    "created_at": "2026-08-01T09:00:00Z",
+    "updated_at": "2026-11-01T00:00:00Z",
+    "published_at": null,
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "go",
+          "name": "example.com/app"
+        },
+        "vulnerable_version_range": "< 2.2.0",
+        "patched_versions": null,
+        "vulnerable_functions": []
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "score": 9.8
+      },
+      "cvss_v4": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    },
+    "cwes": [],
+    "cwe_ids": [],
+    "credits": [],
+    "credits_detailed": [],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null
+  },
+  {
+    "ghsa_id": "GHSA-h2h3-c4c5-m6m7",
+    "cve_id": "CVE-2026-90008",
+    "url": "https://api.github.com/repos/example/app/security-advisories/GHSA-h2h3-c4c5-m6m7",
+    "html_url": "https://github.com/example/app/security/advisories/GHSA-h2h3-c4c5-m6m7",
+    "summary": "Closed: not a vulnerability",
+    "description": "Closed after review.",
+    "severity": "low",
+    "author": null,
+    "publisher": null,
+    "identifiers": [
+      {
+        "value": "GHSA-h2h3-c4c5-m6m7",
+        "type": "GHSA"
+      },
+      {
+        "value": "CVE-2026-90008",
+        "type": "CVE"
+      }
+    ],
+    "state": "closed",
+    "created_at": "2026-08-01T09:00:00Z",
+    "updated_at": "2026-10-26T00:00:00Z",
+    "published_at": "2026-10-25T00:00:00Z",
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [
+      {
+        "package": {
+          "ecosystem": "go",
+          "name": "example.com/app"
+        },
+        "vulnerable_version_range": "< 2.1.0",
+        "patched_versions": "2.1.0",
+        "vulnerable_functions": []
+      }
+    ],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": null,
+        "score": null
+      },
+      "cvss_v4": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    },
+    "cwes": [],
+    "cwe_ids": [],
+    "credits": [],
+    "credits_detailed": [],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null
+  },
+  {
+    "ghsa_id": "GHSA-m2m3-h4h5-c6c7",
+    "cve_id": null,
+    "url": "https://api.github.com/repos/example/app/security-advisories/GHSA-m2m3-h4h5-c6c7",
+    "html_url": "https://github.com/example/app/security/advisories/GHSA-m2m3-h4h5-c6c7",
+    "summary": "Entry without a state",
+    "description": "No state field.",
+    "severity": "high",
+    "author": null,
+    "publisher": null,
+    "identifiers": [
+      {
+        "value": "GHSA-m2m3-h4h5-c6c7",
+        "type": "GHSA"
+      }
+    ],
+    "created_at": "2026-08-01T09:00:00Z",
+    "updated_at": "2026-10-28T00:00:00Z",
+    "published_at": "2026-10-28T00:00:00Z",
+    "closed_at": null,
+    "withdrawn_at": null,
+    "submission": null,
+    "vulnerabilities": [],
+    "cvss_severities": {
+      "cvss_v3": {
+        "vector_string": null,
+        "score": null
+      },
+      "cvss_v4": {
+        "vector_string": null,
+        "score": null
+      }
+    },
+    "cvss": {
+      "vector_string": null,
+      "score": null
+    },
+    "cwes": [],
+    "cwe_ids": [],
+    "credits": [],
+    "credits_detailed": [],
+    "collaborating_users": null,
+    "collaborating_teams": null,
+    "private_fork": null
+  }
+]

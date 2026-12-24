@@ -15,6 +15,8 @@ describe("stateLine", () => {
       "2 releases, latest v1",
     ],
     ["gitlab_release", { releases: null }, "0 releases"],
+    // 022-AC16: no releases key, releases off: never "0 releases".
+    ["github_repo", { issues: [1] }, "releases not watched"],
     ["gitlab_release", { releases: [{ tag: "v1", draft: false }] }, "1 release, latest v1"],
     [
       "github_pr",

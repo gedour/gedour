@@ -25,6 +25,7 @@ describe("toConfig / fromConfig", () => {
       new_issues: false,
       new_prs: false,
       new_discussions: false,
+      advisories: false,
     });
     // 019-AC12: the select sends its value, numbers as numbers, the box always.
     expect(
@@ -54,10 +55,23 @@ describe("toConfig / fromConfig", () => {
       ...stored,
       new_issues: false,
       new_discussions: false,
+      advisories: false,
     });
     expect(toConfig("github_repo", fromConfig({ repo: "a/b" }))).toMatchObject({
       new_issues: false,
       new_prs: false,
+    });
+  });
+
+  // 022-AC16: the releases box is sent only when unchecked, so a config stored without it saves without it.
+  it("sends releases only when unchecked", () => {
+    expect(toConfig("github_repo", fromConfig({ repo: "a/b" }))).not.toHaveProperty("releases");
+    expect(toConfig("github_repo", { repo: "a/b", releases: true })).not.toHaveProperty("releases");
+    expect(toConfig("github_repo", { repo: "a/b", releases: false })).toMatchObject({
+      releases: false,
+    });
+    expect(toConfig("github_repo", fromConfig({ repo: "a/b", releases: false }))).toMatchObject({
+      releases: false,
     });
   });
 
@@ -80,6 +94,10 @@ describe("targetSummary", () => {
     ["github_repo", { repo: "golang/go", new_prs: true }, "golang/go"],
     // 011: the discussions box alone too.
     ["github_repo", { repo: "golang/go", new_discussions: true }, "golang/go"],
+    // 022-AC16: releases off, the watch follows other lists only.
+    ["github_repo", { repo: "golang/go", releases: false, new_issues: true }, "golang/go"],
+    // 022-AC16: the advisories box alone too.
+    ["github_repo", { repo: "golang/go", advisories: true }, "golang/go"],
     ["github_pr", { repo: "golang/go", number: 5 }, "golang/go #5"],
     ["github_issue", { repo: "cli/cli", number: 9400 }, "cli/cli #9400"],
     ["github_discussion", { repo: "cli/cli", number: 9507 }, "cli/cli #9507"],
@@ -98,7 +116,7 @@ describe("targetSummary", () => {
     expect(kindInfo("gitlab_mr").credential).toBe("gitlab_token");
     expect(kindInfo("nope" as "oci_tags").kind).toBe("github_repo");
     expect(kindInfo("github_repo").blurb).toBe(
-      "Releases, new issues, PRs and discussions of a repository",
+      "Releases, new issues, PRs, discussions and security advisories of a repository",
     );
     expect(credentialLabel("registry_basic")).toBe("Registry login");
     expect(credentialLabel("x" as "github_token")).toBe("x");

@@ -750,6 +750,50 @@ func TestPreviewOnEventsWithoutNotes(t *testing.T) {
 	}
 }
 
+// 022-AC9: the rule API takes the advisory filters, and the preview evaluates them with no error row on a release
+// or a PR event, which carry no cvss_score.
+func TestRulesOnAdvisories(t *testing.T) {
+	a := newDevApp(t)
+	alice := a.signIn(t, "alice")
+	var w watchJSON
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", sampleWatches[0], http.StatusCreated, &w)
+	a.exec(t, `INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, 'advisory.published',
+		'{"ghsa_id":"GHSA-a","tag":"advisory","severity":"critical","cvss_score":9.8,"cves":["CVE-2026-1234"],"body":"",
+		"vulnerabilities":[{"package":"p","ecosystem":"npm","vulnerable":"< 1","patched":"1"}]}', 'a')`, w.ID)
+	a.exec(t, `INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, 'release.published',
+		'{"tag":"v1","body":"Fixes CVE-2026-1234.","cves":["CVE-2026-1234"]}', 'v1')`, w.ID)
+	a.exec(t, `INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, 'pr.state_changed', '{"tag":"pr","to":"merged"}', 'pr')`, w.ID)
+	for _, tt := range []struct {
+		filter string
+		want   []string
+	}{
+		{`event.payload.severity == "critical"`, []string{"advisory"}},
+		{`"CVE-2026-1234" in event.payload.cves`, []string{"advisory", "v1"}},
+		{`event.payload.cvss_score >= 9`, []string{"advisory"}},
+		{`event.payload.cvss_score >= 9 || "CVE-2026-1234" in event.payload.cves`, []string{"advisory", "v1"}},
+		// The README's list example: the type check first.
+		{`event.type == "advisory.published" && any(event.payload.vulnerabilities, {#.ecosystem == "npm"})`, []string{"advisory"}},
+	} {
+		var r ruleJSON
+		a.mustCall(t, alice, http.MethodPost, "/api/v1/rules", map[string]any{"name": tt.filter, "filter": tt.filter, "watch_id": w.ID}, http.StatusCreated, &r)
+		var pv previewJSON
+		a.mustCall(t, alice, http.MethodPost, "/api/v1/rules/preview", map[string]any{"filter": tt.filter, "watch_id": w.ID}, http.StatusOK, &pv)
+		var got []string
+		for _, it := range pv.Items {
+			if it.Error != "" {
+				t.Fatalf("%s on %s: %s", tt.filter, it.Event.Type, it.Error)
+			}
+			if it.Matched {
+				got = append(got, fmt.Sprint(it.Event.Payload["tag"]))
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s matched %v, want %v", tt.filter, got, tt.want)
+		}
+	}
+}
+
 // 001-AC13, 009-AC8: the preview evaluates the last 20 events of the caller's own watches, never others'.
 func TestRulePreview(t *testing.T) {
 	a := newDevApp(t)

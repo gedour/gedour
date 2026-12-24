@@ -23,3 +23,4 @@
 | [019](019-github-schedules-deadman.md) | GitHub scheduled workflows deadman | shipped |
 | [020](020-inbox-watch-filter.md) | Inbox filter by watch | shipped |
 | [021](021-read-on-open.md) | Mark read on upstream open | shipped |
+| [022](022-github-security-advisories.md) | GitHub security advisories and a releases box on repository watches | shipped |

@@ -175,6 +175,37 @@ describe("summarizeEvent", () => {
       "PR #12 opened by alice",
       "change",
     ],
+    // 022-AC12: advisory summaries, mirrored in pkg/notify/message.go; empty CVE id or severity left out.
+    [
+      ev("advisory.published", { ghsa_id: "GHSA-a", cve_id: "CVE-2026-1234", severity: "high" }),
+      "Advisory",
+      "Advisory GHSA-a (CVE-2026-1234, high)",
+      "bad",
+    ],
+    [
+      ev("advisory.published", { ghsa_id: "GHSA-a", cve_id: "", severity: "critical" }),
+      "Advisory",
+      "Advisory GHSA-a (critical)",
+      "bad",
+    ],
+    [
+      ev("advisory.published", { ghsa_id: "GHSA-a", cve_id: "CVE-2026-1", severity: "" }),
+      "Advisory",
+      "Advisory GHSA-a (CVE-2026-1)",
+      "bad",
+    ],
+    [
+      ev("advisory.published", { ghsa_id: "GHSA-a", cve_id: "", severity: "" }),
+      "Advisory",
+      "Advisory GHSA-a",
+      "bad",
+    ],
+    [
+      ev("advisory.cve_assigned", { ghsa_id: "GHSA-a", cve_id: "CVE-2026-1234", severity: "high" }),
+      "CVE assigned",
+      "CVE-2026-1234 assigned to advisory GHSA-a",
+      "bad",
+    ],
     // 011-AC16: discussion.opened, mirrored in pkg/notify/message.go.
     [
       ev("discussion.opened", { ...pr, author: "alice", category: "Ideas", labels: [] }),

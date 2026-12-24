@@ -285,6 +285,64 @@ describe("StatePanel", () => {
     expect(within(history).getAllByRole("listitem")[1]).toHaveTextContent("0 releases");
   });
 
+  // 022-AC16: with releases off the state has no releases key: no view says the upstream has none.
+  it("never says there are no releases when the box is off", async () => {
+    mockApi(
+      routes(watch({ config: { repo: "x/y", releases: false, new_issues: true } }), {
+        "/api/v1/watches/w1/states": {
+          items: [snapshot(2, { issues: [3, 2] }), snapshot(1, { issues: [2] })],
+        },
+      }),
+    );
+    renderApp("/watches/w1");
+    await openState();
+    const history = await screen.findByRole("list", { name: "State history" });
+    expect(within(history).getAllByRole("listitem")[0]).toHaveTextContent("releases not watched");
+    expect(screen.getByText("Releases are not watched.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/no releases|0 releases/i);
+  });
+
+  // 022-AC16: just unchecked, the last state still lists releases: the current view and history row follow the
+  // config, an older row keeps what its run saw.
+  it("says releases are not watched before the next run", async () => {
+    mockApi(
+      routes(watch({ config: { repo: "x/y", releases: false, new_issues: true } }), {
+        "/api/v1/watches/w1/states": {
+          items: [snapshot(2, { releases: null, issues: [2] }), snapshot(1, { releases: null })],
+        },
+      }),
+    );
+    renderApp("/watches/w1");
+    await openState();
+    expect(await screen.findByText("Releases are not watched.")).toBeInTheDocument();
+    expect(screen.queryByText("No releases upstream.")).not.toBeInTheDocument();
+    const rows = within(screen.getByRole("list", { name: "State history" })).getAllByRole(
+      "listitem",
+    );
+    expect(rows[0]).toHaveTextContent("releases not watchedcurrent");
+    expect(rows[0]).not.toHaveTextContent("0 releases");
+    expect(rows[1]).toHaveTextContent("0 releases");
+  });
+
+  // 022-AC16: checked again, no run yet: the last state has no releases key, which says nothing of now.
+  it("says releases were not watched at the last successful run once checked again", async () => {
+    mockApi(
+      routes(watch({ config: { repo: "x/y", new_issues: true } }), {
+        "/api/v1/watches/w1/states": { items: [snapshot(1, { issues: [2] })] },
+      }),
+    );
+    renderApp("/watches/w1");
+    await openState();
+    expect(
+      await screen.findByText("Releases were not watched at the last successful run."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Releases are not watched.")).not.toBeInTheDocument();
+    const rows = within(screen.getByRole("list", { name: "State history" })).getAllByRole(
+      "listitem",
+    );
+    expect(rows[0]).toHaveTextContent("releases not watched at the last successful runcurrent");
+  });
+
   it("renders a PR and an MR summary", async () => {
     mockApi(
       routes(watch({ kind: "github_pr" }), {
@@ -311,6 +369,8 @@ describe("StatePanel", () => {
     expect(panel).toHaveTextContent("open (draft)");
     expect(panel).toHaveTextContent("changes requested");
     expect(panel).toHaveTextContent("0123456789ab");
+    // 022-AC16: a PR state has no releases key; only a repository watch reads that as releases not watched.
+    expect(panel).not.toHaveTextContent(/releases not watched/i);
     first.unmount();
 
     mockApi(

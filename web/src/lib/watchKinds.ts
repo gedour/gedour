@@ -26,7 +26,7 @@ export const KINDS: KindInfo[] = [
   {
     kind: "github_repo",
     label: "GitHub repository",
-    blurb: "Releases, new issues, PRs and discussions of a repository",
+    blurb: "Releases, new issues, PRs, discussions and security advisories of a repository",
     icon: Rocket,
     credential: "github_token",
     defaultSchedule: "1h",
@@ -114,7 +114,13 @@ export interface FieldSpec {
   placeholder?: string;
   hint?: string;
   optional?: boolean;
+  /** checkbox only: checked when the config has no key, and sent only when unchecked (the server stores it so). */
+  defaultOn?: boolean;
 }
+
+/** A box's state in the form: an absent value reads as its default. */
+export const isChecked = (f: FieldSpec, v: string | boolean | undefined) =>
+  v === undefined ? f.defaultOn === true : v === true;
 
 const GITHUB_API: FieldSpec = {
   key: "api_url",
@@ -156,6 +162,8 @@ const reactions = (hint: string): FieldSpec => ({
 const REACTIONS_FREE = reactions(
   "No extra request: the counts come with the item and its comments.",
 );
+const ADVISORY_REQUESTS =
+  "Each run then reads the advisories too: 1 more request, GitHub allows 60 an hour without a token.";
 const DISCUSSION_REQUESTS =
   "Each run then makes 2 to 3 more requests: GitHub allows 60 an hour without a token.";
 
@@ -166,6 +174,13 @@ const SCHEDULES_REQUESTS =
 export const FIELDS: Record<WatchKind, FieldSpec[]> = {
   github_repo: [
     REPO,
+    {
+      key: "releases",
+      label: "Report releases",
+      type: "checkbox",
+      hint: "Unchecked, each run makes 1 request less",
+      defaultOn: true,
+    },
     { key: "include_prereleases", label: "Include pre-releases", type: "checkbox" },
     { key: "new_issues", label: "Report new issues", type: "checkbox", hint: ITEM_REQUESTS },
     { key: "new_prs", label: "Report new pull requests", type: "checkbox", hint: ITEM_REQUESTS },
@@ -174,6 +189,12 @@ export const FIELDS: Record<WatchKind, FieldSpec[]> = {
       label: "Report new discussions",
       type: "checkbox",
       hint: DISCUSSION_REQUESTS,
+    },
+    {
+      key: "advisories",
+      label: "Report security advisories",
+      type: "checkbox",
+      hint: ADVISORY_REQUESTS,
     },
     GITHUB_API,
   ],
@@ -273,7 +294,8 @@ export function toConfig(kind: WatchKind, values: FormValues): WatchConfig {
   for (const f of FIELDS[kind]) {
     const v = values[f.key];
     if (f.type === "checkbox") {
-      out[f.key] = v === true;
+      const on = isChecked(f, v);
+      if (!(f.defaultOn && on)) out[f.key] = on;
       continue;
     }
     const s = typeof v === "string" ? v.trim() : "";
@@ -296,7 +318,10 @@ export function targetSummary(w: Pick<Watch, "kind" | "config">): string {
   const c = w.config as Record<string, string | number | boolean | undefined>;
   switch (w.kind) {
     case "github_repo":
-      return c.new_issues === true || c.new_prs === true || c.new_discussions === true
+      return c.new_issues === true ||
+        c.new_prs === true ||
+        c.new_discussions === true ||
+        c.advisories === true
         ? String(c.repo)
         : `${c.repo} releases`;
     case "github_pr":

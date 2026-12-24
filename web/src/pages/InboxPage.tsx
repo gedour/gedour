@@ -771,17 +771,61 @@ function InboxRow({
 // Payload lists of names, shown comma-separated and hidden when empty.
 const LISTS = new Set(["cves", "labels"]);
 
-function payloadRows(payload: Record<string, unknown>): [string, string][] {
-  return Object.entries(payload)
-    .filter(([k, v]) => k !== "url" && k !== "body" && !(LISTS.has(k) && isEmptyList(v)))
-    .map(([k, v]) => [
+// Advisory fields advisoryRows shows first (it sets their order); the other fields keep the generic rows.
+const ADVISORY_ROWS = new Set([
+  "summary",
+  "severity",
+  "cve_id",
+  "cvss_score",
+  "cvss_vector",
+  "cwes",
+  "vulnerabilities",
+]);
+
+const text = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v));
+
+/** One affected package: "example.com/app (go): < 1.2.3, patched in 1.2.3". */
+function vulnerabilityLine(v: unknown): string {
+  const r = (v ?? {}) as Record<string, unknown>;
+  const head = [text(r.package), text(r.ecosystem) && `(${text(r.ecosystem)})`]
+    .filter(Boolean)
+    .join(" ");
+  const fix = text(r.patched) ? `patched in ${text(r.patched)}` : "no patch";
+  const tail = [text(r.vulnerable), fix].filter(Boolean).join(", ");
+  return head ? `${head}: ${tail}` : tail;
+}
+
+function advisoryRows(p: Record<string, unknown>): [string, string][] {
+  const rows: [string, string][] = [
+    ["summary", text(p.summary)],
+    ["severity", text(p.severity)],
+    ["cve_id", text(p.cve_id)],
+  ];
+  if (text(p.cvss_vector) !== "") {
+    rows.push(["cvss_score", text(p.cvss_score)], ["cvss_vector", text(p.cvss_vector)]);
+  }
+  if (Array.isArray(p.cwes) && p.cwes.length > 0) rows.push(["cwes", p.cwes.map(text).join(", ")]);
+  if (Array.isArray(p.vulnerabilities) && p.vulnerabilities.length > 0) {
+    rows.push(["vulnerabilities", p.vulnerabilities.map(vulnerabilityLine).join("\n")]);
+  }
+  return rows;
+}
+
+function payloadRows(type: string, payload: Record<string, unknown>): [string, string][] {
+  const advisory = type.startsWith("advisory.");
+  const generic = Object.entries(payload)
+    .filter(
+      ([k, v]) =>
+        k !== "url" &&
+        k !== "body" &&
+        !(LISTS.has(k) && isEmptyList(v)) &&
+        !(advisory && ADVISORY_ROWS.has(k)),
+    )
+    .map(([k, v]): [string, string] => [
       k,
-      LISTS.has(k) && Array.isArray(v)
-        ? v.join(", ")
-        : typeof v === "string"
-          ? v
-          : JSON.stringify(v),
+      LISTS.has(k) && Array.isArray(v) ? v.join(", ") : text(v),
     ]);
+  return advisory ? [...advisoryRows(payload), ...generic] : generic;
 }
 
 const isEmptyList = (v: unknown) => Array.isArray(v) && v.length === 0;
@@ -848,7 +892,7 @@ function DetailBody({
   onReadWatch?: () => void;
 }) {
   const s = summarizeEvent(item.event);
-  const rows = payloadRows(item.event.payload);
+  const rows = payloadRows(item.event.type, item.event.payload);
   const notes = item.event.payload.body;
   return (
     <div className="flex flex-col gap-4">
@@ -884,15 +928,25 @@ function DetailBody({
             {rows.map(([k, v]) => (
               <div key={k} className="contents">
                 <dt className="font-mono text-muted">{k}</dt>
-                <dd className="min-w-0 font-mono break-words">{v}</dd>
+                <dd
+                  className={cn(
+                    "min-w-0 font-mono break-words",
+                    k === "vulnerabilities" && "whitespace-pre-line",
+                  )}
+                >
+                  {v}
+                </dd>
               </div>
             ))}
           </dl>
         </section>
       )}
       {typeof notes === "string" && notes !== "" && (
-        <details className="rounded-lg bg-bg p-3 text-xs">
-          <summary className="cursor-pointer text-muted">Release notes</summary>
+        // Keyed by item: a disclosure opened on one item starts closed on the next.
+        <details key={item.id} className="rounded-lg bg-bg p-3 text-xs">
+          <summary className="cursor-pointer text-muted">
+            {item.event.type.startsWith("advisory.") ? "Description" : "Release notes"}
+          </summary>
           <pre className="mt-2 font-mono break-words whitespace-pre-wrap">{notes}</pre>
         </details>
       )}

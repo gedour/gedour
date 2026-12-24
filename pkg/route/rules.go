@@ -814,14 +814,17 @@ func envOf(e watch.Event, w WatchRef) filter.Env {
 	if e.OccurredAt != nil {
 		at = *e.OccurredAt
 	}
-	// Sanitize returns a copy: these defaults reach no stored or delivered payload. Only releases carry the two
-	// fields, and len(nil) or lower(nil) would fail a rule on all watches at every other event.
+	// Sanitize returns a copy: these defaults reach no stored or delivered payload. Only releases and advisories
+	// carry the fields, and len(nil), lower(nil) or nil >= 9 would fail a rule on all watches at every other event.
 	payload := filter.Sanitize(e.Payload)
 	if payload["cves"] == nil {
 		payload["cves"] = []any{}
 	}
 	if payload["body"] == nil {
 		payload["body"] = ""
+	}
+	if payload["cvss_score"] == nil {
+		payload["cvss_score"] = 0.0
 	}
 	return filter.Env{
 		Event: filter.Event{Type: e.Type, Payload: payload, OccurredAt: at},

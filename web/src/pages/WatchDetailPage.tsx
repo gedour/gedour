@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { ApiError, deleteWatch, getWatch, listCredentials, setWatchPaused } from "@/api/client";
+import { ExpiryBadge } from "@/components/CredentialSettings";
 import { ErrorState } from "@/components/ErrorState";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
@@ -177,10 +178,11 @@ function CredentialName({ watch }: { watch: Watch }) {
   if (!watch.credential_id) return <span className="text-muted">None</span>;
   const c = credentials.data?.find((x) => x.id === watch.credential_id);
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       <KeyRound aria-hidden className="size-3.5 text-muted" />
       {c ? c.name : "…"}
       {c?.last4 && <span className="font-mono text-muted">••••{c.last4}</span>}
+      {c && <ExpiryBadge credential={c} />}
     </span>
   );
 }

@@ -6,6 +6,7 @@ import {
   addDevice,
   api,
   expect,
+  expiringCredential,
   gate,
   ROUTED_ADVISORY,
   routeAdvisoryInbox,
@@ -168,6 +169,23 @@ for (const theme of ["light", "dark"] as const) {
       await expect(advisory.locator("details[open] pre")).toBeVisible();
       expect(await violations(page)).toEqual([]);
       await page.unroute("**/api/v1/inbox?*");
+
+      // 023-AC33, 023-AC34, 023-AC35: the badge, the note, and both dialogs with every field shown.
+      const credName = `a11y ${theme} ${Date.now()}`;
+      const cred = await expiringCredential(page, credName);
+      const credRow = page.getByRole("row").filter({ hasText: credName });
+      await page.goto("/settings/credentials");
+      await expect(credRow).toContainText("Expires in 3 days");
+      expect(await violations(page)).toEqual([]);
+      await page.goto(`/settings/credentials?replace=${cred}`);
+      await page.getByLabel("Expires on (optional)").fill("2099-01-15");
+      await expect(page.getByLabel("Warn me, days before")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await page.goto("/settings/credentials");
+      await credRow.getByRole("button", { name: "Edit" }).click();
+      await expect(page.getByRole("dialog").getByLabel("Note (optional)")).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      expect((await (await api(page))("DELETE", `/api/v1/credentials/${cred}`)).status()).toBe(204);
 
       const device = await addDevice(page, `a11y ${theme}`);
       await page.goto("/channels");

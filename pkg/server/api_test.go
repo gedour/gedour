@@ -114,7 +114,7 @@ func TestAuthenticatedRouting(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/v1/nope", http.StatusNotFound, ""},
 		{http.MethodPost, "/api/v1/nope", http.StatusNotFound, ""},
-		{http.MethodPost, "/api/v1/me", http.StatusMethodNotAllowed, "GET, HEAD"},
+		{http.MethodPost, "/api/v1/me", http.StatusMethodNotAllowed, "GET, PATCH, HEAD"},
 		{http.MethodDelete, "/api/v1/audit", http.StatusMethodNotAllowed, "GET, HEAD"},
 	} {
 		resp := a.req(t, tt.method, tt.path, csrf)

@@ -163,6 +163,7 @@ func TestUUIDSpellingsReachHandlers(t *testing.T) {
 		"admin-transfer-watch":     map[string]any{"to_user_id": bob.id},
 		"update-channel":           map[string]any{},
 		"rotate-credential-secret": map[string]any{"secret": "s3cret-value"},
+		"update-credential":        map[string]any{},
 		"rename-push-device":       map[string]any{"name": "n"},
 		"update-rule":              map[string]any{},
 		"test-rule":                map[string]any{"event_id": 1},

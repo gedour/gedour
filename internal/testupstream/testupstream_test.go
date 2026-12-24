@@ -260,3 +260,19 @@ func listedStates(t *testing.T, base string) string {
 	}
 	return strings.Join(out, ",")
 }
+
+// 023-AC1: a token marked as refused gets the forge's 401 on every route, any other goes through.
+func TestRefusedToken(t *testing.T) {
+	up := New()
+	for token, want := range map[string]int{RefusedToken + "-x": http.StatusUnauthorized, "ghp_x": http.StatusOK, "": http.StatusOK} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/repos/golang/go/releases", nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rec := httptest.NewRecorder()
+		up.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%q: %d %s", token, rec.Code, rec.Body)
+		}
+	}
+}

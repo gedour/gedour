@@ -722,6 +722,17 @@
       "CreateCredentialInputBody": {
         "additionalProperties": false,
         "properties": {
+          "expires_on": {
+            "description": "Date the secret expires, YYYY-MM-DD; absent or empty: none",
+            "type": "string"
+          },
+          "expiry_warn_days": {
+            "description": "Days before expires_on the warning starts; 14 by default",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
           "kind": {
             "enum": [
               "github_token",
@@ -733,6 +744,11 @@
           "name": {
             "maxLength": 200,
             "minLength": 1,
+            "type": "string"
+          },
+          "note": {
+            "description": "Free text, stored in clear: no secret here",
+            "maxLength": 1000,
             "type": "string"
           },
           "secret": {
@@ -984,6 +1000,32 @@
             "format": "date-time",
             "type": "string"
           },
+          "expires_in_days": {
+            "description": "Days from today to expires_on, in UTC; negative once expired, null without a date",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_on": {
+            "description": "When the secret expires, as typed by the user",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expiry_warn_days": {
+            "description": "Days before expires_on the warning starts",
+            "format": "int64",
+            "type": "integer"
+          },
+          "failing_count": {
+            "description": "Unpaused watches using this credential whose last run failed",
+            "format": "int64",
+            "type": "integer"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1003,6 +1045,15 @@
           "name": {
             "type": "string"
           },
+          "note": {
+            "description": "Free text, stored in clear",
+            "type": "string"
+          },
+          "pending_count": {
+            "description": "Unpaused watches using this credential that are due, running or held by a rate limit; 0 for a disabled owner",
+            "format": "int64",
+            "type": "integer"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"
@@ -1021,6 +1072,10 @@
           }
         },
         "required": [
+          "failing_count",
+          "pending_count",
+          "expires_in_days",
+          "note",
           "id",
           "name",
           "kind",
@@ -1028,7 +1083,9 @@
           "last4",
           "created_at",
           "updated_at",
-          "used_by_count"
+          "used_by_count",
+          "expires_on",
+          "expiry_warn_days"
         ],
         "type": "object"
       },
@@ -1886,6 +1943,10 @@
           "is_admin": {
             "description": "The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode",
             "type": "boolean"
+          },
+          "reminder": {
+            "$ref": "#/components/schemas/Reminder",
+            "description": "When the user gets their credential expiry reminders"
           }
         },
         "required": [
@@ -1895,7 +1956,8 @@
           "csrf_token",
           "dev_mode",
           "is_admin",
-          "acting_as"
+          "acting_as",
+          "reminder"
         ],
         "type": "object"
       },
@@ -2250,6 +2312,41 @@
         ],
         "type": "object"
       },
+      "Reminder": {
+        "additionalProperties": false,
+        "properties": {
+          "time": {
+            "description": "Local time of day, HH:MM",
+            "type": "string"
+          },
+          "tz": {
+            "description": "IANA time zone; null until the user picks one, read as UTC",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "time",
+          "tz"
+        ],
+        "type": "object"
+      },
+      "ReminderStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "time": {
+            "description": "Local time of day, HH:MM; absent keeps it",
+            "type": "string"
+          },
+          "tz": {
+            "description": "IANA time zone, e.g. Europe/Paris; absent keeps it",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RenamePushDeviceInputBody": {
         "additionalProperties": false,
         "properties": {
@@ -2261,6 +2358,42 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "RotateSecretInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_on": {
+            "description": "Date the new secret expires, YYYY-MM-DD; absent or empty: none, the old date never stays",
+            "type": "string"
+          },
+          "expiry_warn_days": {
+            "description": "Absent keeps the stored one",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "note": {
+            "description": "Absent keeps the stored one",
+            "maxLength": 1000,
+            "type": "string"
+          },
+          "secret": {
+            "description": "Write-only, never returned",
+            "maxLength": 8192,
+            "minLength": 8,
+            "type": "string"
+          },
+          "username": {
+            "description": "registry_basic only; absent keeps the stored one",
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret"
         ],
         "type": "object"
       },
@@ -2689,21 +2822,6 @@
         ],
         "type": "object"
       },
-      "SecretBody": {
-        "additionalProperties": false,
-        "properties": {
-          "secret": {
-            "description": "Write-only, never returned",
-            "maxLength": 8192,
-            "minLength": 8,
-            "type": "string"
-          }
-        },
-        "required": [
-          "secret"
-        ],
-        "type": "object"
-      },
       "StateSnapshot": {
         "additionalProperties": false,
         "properties": {
@@ -2856,6 +2974,52 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpdateCredentialInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_on": {
+            "description": "YYYY-MM-DD; empty clears it, absent keeps it",
+            "type": "string"
+          },
+          "expiry_warn_days": {
+            "description": "Days before expires_on the warning starts",
+            "format": "int64",
+            "maximum": 365,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "note": {
+            "description": "Free text, stored in clear: no secret here; empty clears it",
+            "maxLength": 1000,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateMeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reminder": {
+            "$ref": "#/components/schemas/ReminderStruct"
+          }
+        },
+        "required": [
+          "reminder"
+        ],
+        "type": "object"
+      },
+      "UpdateMeOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reminder": {
+            "$ref": "#/components/schemas/Reminder"
+          }
+        },
+        "required": [
+          "reminder"
+        ],
         "type": "object"
       },
       "UpdateRuleInputBody": {
@@ -4126,11 +4290,9 @@
         "tags": [
           "credentials"
         ]
-      }
-    },
-    "/api/v1/credentials/{id}/secret": {
-      "put": {
-        "operationId": "rotate-credential-secret",
+      },
+      "patch": {
+        "operationId": "update-credential",
         "parameters": [
           {
             "in": "path",
@@ -4146,7 +4308,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SecretBody"
+                "$ref": "#/components/schemas/UpdateCredentialInputBody"
               }
             }
           },
@@ -4174,7 +4336,59 @@
             "description": "Error"
           }
         },
-        "summary": "Replace a credential's secret",
+        "summary": "Change a credential's expiry date, warning days or note; the secret and the watches stay",
+        "tags": [
+          "credentials"
+        ]
+      }
+    },
+    "/api/v1/credentials/{id}/secret": {
+      "put": {
+        "operationId": "rotate-credential-secret",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateSecretInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Replace a credential's secret and run its unpaused watches now",
         "tags": [
           "credentials"
         ]
@@ -4698,6 +4912,45 @@
           }
         },
         "summary": "The signed-in user and the session's CSRF token",
+        "tags": [
+          "auth"
+        ]
+      },
+      "patch": {
+        "operationId": "update-me",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateMeOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change when the signed-in user gets their credential expiry reminders",
         "tags": [
           "auth"
         ]

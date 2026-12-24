@@ -425,6 +425,11 @@ func drained(sendErr error, stop context.Context) bool {
 	return sendErr != nil && !errors.Is(sendErr, errPartlySent) && stop.Err() != nil
 }
 
+// talkPausedSQL tells whether channel $1 is paused, $2 being talkPause in seconds.
+const talkPausedSQL = `EXISTS (SELECT 1 FROM deliveries f JOIN channels c ON c.id = f.channel_id
+			WHERE f.channel_id = $1 AND f.status = 'dead' AND f.last_error LIKE '%: HTTP 401'
+				AND f.next_attempt_at > GREATEST(c.updated_at, now() - make_interval(secs => $2)))`
+
 // holdTalk sends the delivery (for a digest, every delivery under its token, j.id being the lowest) back
 // without an attempt while its channel is paused after a 401, or while an earlier claim on the channel is
 // in flight: concurrent sends would all fail before the first 401 is recorded. Attempts stay put, so a pause alone never makes a delivery dead. A failed check holds too: it
@@ -433,14 +438,11 @@ func drained(sendErr error, stop context.Context) bool {
 func (d *Deliverer) holdTalk(ctx context.Context, log *zap.Logger, j claimed) bool {
 	var paused, busy bool
 	// ponytail: scans the channel's rows, 18 ms at 200k; a partial index needs a migration if a channel's history outgrows it.
-	err := d.pool.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM deliveries f JOIN channels c ON c.id = f.channel_id
-			WHERE f.channel_id = $1 AND f.status = 'dead' AND f.last_error LIKE '%: HTTP 401'
-				AND f.next_attempt_at > GREATEST(c.updated_at, now() - make_interval(secs => $3))),
-		EXISTS (SELECT 1 FROM deliveries o JOIN deliveries me ON me.id = $2
+	err := d.pool.QueryRow(ctx, `SELECT `+talkPausedSQL+`,
+		EXISTS (SELECT 1 FROM deliveries o JOIN deliveries me ON me.id = $3
 			WHERE o.channel_id = $1 AND o.leased_until > now()
 				AND (o.leased_until, o.id) < (me.leased_until, me.id))`,
-		j.channelID, j.id, talkPause.Seconds()).Scan(&paused, &busy)
+		j.channelID, talkPause.Seconds(), j.id).Scan(&paused, &busy)
 	if err != nil {
 		log.Error("delivery_hold_check_failed", zap.Error(err))
 		busy = true

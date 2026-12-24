@@ -6,6 +6,7 @@ import {
   api,
   enterFilter,
   expect,
+  expiringCredential,
   gate,
   pickWatch,
   ROUTED_ADVISORY,
@@ -92,6 +93,31 @@ test("main views fit 375 px", async ({ page }) => {
   await page.goto("/auth/signed-out");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expectNoHorizontalScroll(page);
+});
+
+// 023-AC33, 023-AC34: the replace and edit dialogs, every field and a long note shown, fit 375 px.
+test("the credential dialogs fit 375 px", async ({ page }) => {
+  const name = `Phone ${tag()}`;
+  await page.goto("/settings/credentials");
+  const id = await expiringCredential(page, name);
+  const fits = (el: HTMLElement) => el.scrollWidth <= el.clientWidth;
+  await page.goto(`/settings/credentials?replace=${id}`);
+  await expectNoHorizontalScroll(page);
+  const replace = page.getByRole("dialog", { name: `Replace the secret of ${name}` });
+  await replace.getByLabel("Expires on (optional)").fill("2099-01-15");
+  await expect(replace.getByLabel("Warn me, days before")).toBeVisible();
+  expect(await replace.evaluate(fits)).toBe(true);
+  await replace.getByRole("button", { name: "Replace secret" }).scrollIntoViewIfNeeded();
+  await shot(page, "replace-credential");
+  await replace.getByRole("button", { name: "Cancel" }).click();
+  const row = page.getByRole("row").filter({ hasText: name });
+  await expect(row).toContainText("Expires in 3 days");
+  await row.getByRole("button", { name: "Edit" }).click();
+  const edit = page.getByRole("dialog", { name: `Edit ${name}` });
+  await expect(edit.getByLabel("Note (optional)")).toHaveValue(/Pull only/);
+  expect(await edit.evaluate(fits)).toBe(true);
+  await edit.getByRole("button", { name: "Cancel" }).click();
+  expect((await (await api(page))("DELETE", `/api/v1/credentials/${id}`)).status()).toBe(204);
 });
 
 // 007-AC32: the create form and the reveal, with its long lines, fit 375 px.

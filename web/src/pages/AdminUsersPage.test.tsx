@@ -416,7 +416,7 @@ describe("AdminUsersPage", () => {
     await userEvent.click(within(list).getByRole("button", { name: "Transfer Go releases" }));
     const d = dialog("Transfer Go releases?");
     expect(d).toHaveTextContent(
-      "Its credential gh moves with it, unless another watch of Bob uses it.",
+      "Its credential gh moves with it, with its expiry date and note, unless another watch of Bob uses it.",
     );
     expect(d).not.toHaveTextContent("rule");
     // 009-AC10: the transfer dialog names no share.

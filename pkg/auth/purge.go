@@ -180,7 +180,7 @@ func (s *Service) purgeUser(ctx context.Context, in *userIDPath) (*struct{}, err
 				return fmt.Errorf("purge %q: %w", step.sql, err)
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE users SET email = '', display_name = '', purged_at = now() WHERE id = $1`, in.ID); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE users SET email = '', display_name = '', reminder_at = DEFAULT, reminder_tz = DEFAULT, purged_at = now() WHERE id = $1`, in.ID); err != nil {
 			return fmt.Errorf("blank user: %w", err)
 		}
 		// Only the status before: the email and name are the personal data this erases, and the log is append-only.

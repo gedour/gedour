@@ -330,7 +330,8 @@ export interface paths {
     delete: operations["delete-credential"];
     options?: never;
     head?: never;
-    patch?: never;
+    /** Change a credential's expiry date, warning days or note; the secret and the watches stay */
+    patch: operations["update-credential"];
     trace?: never;
   };
   "/api/v1/credentials/{id}/secret": {
@@ -341,7 +342,7 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
-    /** Replace a credential's secret */
+    /** Replace a credential's secret and run its unpaused watches now */
     put: operations["rotate-credential-secret"];
     post?: never;
     delete?: never;
@@ -540,7 +541,8 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    /** Change when the signed-in user gets their credential expiry reminders */
+    patch: operations["update-me"];
     trace?: never;
   };
   "/api/v1/open": {
@@ -1183,9 +1185,18 @@ export interface components {
       type: "telegram" | "nextcloud_talk" | "email" | "webhook" | "script" | "web_push";
     };
     CreateCredentialInputBody: {
+      /** @description Date the secret expires, YYYY-MM-DD; absent or empty: none */
+      expires_on?: string;
+      /**
+       * Format: int64
+       * @description Days before expires_on the warning starts; 14 by default
+       */
+      expiry_warn_days?: number;
       /** @enum {string} */
       kind: "github_token" | "gitlab_token" | "registry_basic";
       name: string;
+      /** @description Free text, stored in clear: no secret here */
+      note?: string;
       /** @description Write-only, never returned */
       secret: string;
       /** @description Required for registry_basic, refused otherwise */
@@ -1279,6 +1290,26 @@ export interface components {
     Credential: {
       /** Format: date-time */
       created_at: string;
+      /**
+       * Format: int64
+       * @description Days from today to expires_on, in UTC; negative once expired, null without a date
+       */
+      expires_in_days: number | null;
+      /**
+       * Format: date
+       * @description When the secret expires, as typed by the user
+       */
+      expires_on: string | null;
+      /**
+       * Format: int64
+       * @description Days before expires_on the warning starts
+       */
+      expiry_warn_days: number;
+      /**
+       * Format: int64
+       * @description Unpaused watches using this credential whose last run failed
+       */
+      failing_count: number;
       /** Format: uuid */
       id: string;
       /** @enum {string} */
@@ -1286,6 +1317,13 @@ export interface components {
       /** @description Last 4 characters of the secret; empty for secrets under 16 characters */
       last4: string;
       name: string;
+      /** @description Free text, stored in clear */
+      note: string;
+      /**
+       * Format: int64
+       * @description Unpaused watches using this credential that are due, running or held by a rate limit; 0 for a disabled owner
+       */
+      pending_count: number;
       /** Format: date-time */
       updated_at: string;
       /**
@@ -1612,6 +1650,8 @@ export interface components {
       id: string;
       /** @description The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode */
       is_admin: boolean;
+      /** @description When the user gets their credential expiry reminders */
+      reminder: components["schemas"]["Reminder"];
     };
     OpenInputBody: {
       /** @description The fragment of the /r link, without its # */
@@ -1723,8 +1763,35 @@ export interface components {
       name: string;
       user_agent?: string;
     };
+    Reminder: {
+      /** @description Local time of day, HH:MM */
+      time: string;
+      /** @description IANA time zone; null until the user picks one, read as UTC */
+      tz: string | null;
+    };
+    ReminderStruct: {
+      /** @description Local time of day, HH:MM; absent keeps it */
+      time?: string;
+      /** @description IANA time zone, e.g. Europe/Paris; absent keeps it */
+      tz?: string;
+    };
     RenamePushDeviceInputBody: {
       name: string;
+    };
+    RotateSecretInputBody: {
+      /** @description Date the new secret expires, YYYY-MM-DD; absent or empty: none, the old date never stays */
+      expires_on?: string;
+      /**
+       * Format: int64
+       * @description Absent keeps the stored one
+       */
+      expiry_warn_days?: number;
+      /** @description Absent keeps the stored one */
+      note?: string;
+      /** @description Write-only, never returned */
+      secret: string;
+      /** @description registry_basic only; absent keeps the stored one */
+      username?: string;
     };
     Rule: {
       /** @description Channels besides the inbox, which is always on */
@@ -1870,10 +1937,6 @@ export interface components {
       /** Format: date-time */
       updated_at: string;
     };
-    SecretBody: {
-      /** @description Write-only, never returned */
-      secret: string;
-    };
     StateSnapshot: {
       /** Format: int64 */
       id: number;
@@ -1928,6 +1991,23 @@ export interface components {
       name?: string;
       /** @description Write-only; replaces the secret */
       secret?: string;
+    };
+    UpdateCredentialInputBody: {
+      /** @description YYYY-MM-DD; empty clears it, absent keeps it */
+      expires_on?: string;
+      /**
+       * Format: int64
+       * @description Days before expires_on the warning starts
+       */
+      expiry_warn_days?: number;
+      /** @description Free text, stored in clear: no secret here; empty clears it */
+      note?: string;
+    };
+    UpdateMeInputBody: {
+      reminder: components["schemas"]["ReminderStruct"];
+    };
+    UpdateMeOutputBody: {
+      reminder: components["schemas"]["Reminder"];
     };
     UpdateRuleInputBody: {
       /** @description Replaces the list; [] keeps the inbox only */
@@ -2818,6 +2898,41 @@ export interface operations {
       };
     };
   };
+  "update-credential": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateCredentialInputBody"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Credential"];
+        };
+      };
+      /** @description Error */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ErrorModel"];
+        };
+      };
+    };
+  };
   "rotate-credential-secret": {
     parameters: {
       query?: never;
@@ -2829,7 +2944,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        "application/json": components["schemas"]["SecretBody"];
+        "application/json": components["schemas"]["RotateSecretInputBody"];
       };
     };
     responses: {
@@ -3197,6 +3312,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MeOutputBody"];
+        };
+      };
+      /** @description Error */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ErrorModel"];
+        };
+      };
+    };
+  };
+  "update-me": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateMeInputBody"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UpdateMeOutputBody"];
         };
       };
       /** @description Error */

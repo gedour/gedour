@@ -3,6 +3,8 @@ import type { Browser, Page, Response } from "@playwright/test";
 import { BOB_AUTH_FILE } from "./auth-file";
 import { ALICE, api, expect, test, UPSTREAM, watchCsp } from "./fixtures";
 
+const SHOTS = process.env.E2E_SHOTS_DIR;
+
 // Each run gets its own names: specs run in parallel against one database.
 const tag = () => `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
 
@@ -262,6 +264,124 @@ test("credentials never return their secret", async ({ page }) => {
   const all = (await Promise.all(bodies)).filter((b) => b !== null);
   expect(all.length).toBeGreaterThan(3);
   for (const b of all) expect(b).not.toContain(secret);
+});
+
+// 023-AC1, 023-AC15, 023-AC16, 023-AC18: from a watch the forge refuses, through the replacement, to a watch that is OK.
+test("a refused credential is replaced without editing its watch", async ({ page }) => {
+  const t = tag();
+  await page.goto("/settings/credentials");
+  await page.getByRole("button", { name: "Add credential" }).click();
+  const add = page.getByRole("dialog", { name: "Add a credential" });
+  await add.getByLabel("Name").fill(`Expired ${t}`);
+  await add.getByLabel("Token").fill(`force401-${t}-old`);
+  await add.getByRole("button", { name: "Save credential" }).click();
+  await expect(page.getByRole("row").filter({ hasText: `Expired ${t}` })).toBeVisible();
+
+  await page.goto("/watches/new");
+  await page.getByLabel("Paste a URL").fill("https://github.com/golang/go");
+  await page.getByLabel("API URL (optional)").fill(UPSTREAM);
+  await page.getByLabel("Name").fill(`Refused ${t}`);
+  await page.getByLabel("Credential (optional)").selectOption({ label: `Expired ${t} (••••-old)` });
+  await page.getByRole("button", { name: "Create watch" }).click();
+  await expect(page.getByRole("region", { name: "Configuration" })).toContainText(`Expired ${t}`);
+  const status = page.getByRole("region", { name: "Status" });
+  await expect(async () => {
+    await page.reload();
+    await expect(status).toContainText("Bad credentials", { timeout: 1_000 });
+  }).toPass();
+  const url = page.url();
+
+  await status.getByRole("link", { name: "Check or replace its credential" }).click();
+  const dialog = page.getByRole("dialog", { name: `Replace the secret of Expired ${t}` });
+  await expect(dialog).toContainText("Used by 1 watch.");
+  await dialog.getByLabel("New token").fill(`ghp_e2e${t}valid`);
+  await dialog.getByRole("button", { name: "Replace secret" }).click();
+  await expect(dialog).toBeHidden();
+  // No reload: the page follows the rerun by itself.
+  const row = page.getByRole("row").filter({ hasText: `Expired ${t}` });
+  await expect(row).toContainText("1 watch");
+  await expect(row).not.toContainText(/failing|waiting/, { timeout: 15_000 });
+
+  await page.goto(url);
+  await expect(status).toContainText("OK");
+});
+
+// 023-AC33, 023-AC34, 023-AC35: a date close enough shows on the credential and its watch, and leaves with the old secret.
+test("a credential warns of its expiry until it is replaced", async ({ page }) => {
+  const t = tag();
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  await page.goto("/settings/credentials");
+  await page.getByRole("button", { name: "Add credential" }).click();
+  const add = page.getByRole("dialog", { name: "Add a credential" });
+  await add.getByLabel("Name").fill(`Dated ${t}`);
+  await add.getByLabel("Token").fill(`ghp_e2e${t}dated`);
+  await add.getByLabel("Expires on (optional)").fill(day(40));
+  await expect(add.getByText(`a reminder goes out on ${day(33)}`)).toBeVisible();
+  await add.getByLabel("Note (optional)").fill("Settings > Developer settings\nContents: read");
+  if (SHOTS) await add.screenshot({ path: `${SHOTS}/023-create.png` });
+  await add.getByRole("button", { name: "Save credential" }).click();
+  const row = page.getByRole("row").filter({ hasText: `Dated ${t}` });
+  await expect(row).toContainText(day(40));
+  await expect(row).toContainText("Contents: read");
+  await expect(row).not.toContainText("Expires in");
+
+  const id = (
+    (await (await (await api(page))("GET", "/api/v1/credentials")).json()) as {
+      items: { id: string; name: string }[];
+    }
+  ).items.find((c) => c.name === `Dated ${t}`)?.id;
+  const created = await (
+    await api(page)
+  )("POST", "/api/v1/watches", {
+    name: `Uses ${t}`,
+    kind: "github_repo",
+    config: { repo: "golang/go", api_url: UPSTREAM },
+    credential_id: id,
+  });
+  expect(created.status(), await created.text()).toBe(201);
+  const watch = ((await created.json()) as { id: string }).id;
+
+  await row.getByRole("button", { name: "Edit" }).click();
+  const edit = page.getByRole("dialog", { name: `Edit Dated ${t}` });
+  await edit.getByLabel("Warn me, days before").fill("60");
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(row).toContainText("Expires in 40 days");
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/023-credentials.png` });
+  await page.goto(`/watches/${watch}`);
+  await expect(page.getByRole("region", { name: "Configuration" })).toContainText(
+    "Expires in 40 days",
+  );
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/023-watch.png` });
+
+  await page.goto(`/settings/credentials?replace=${id}`);
+  const replace = page.getByRole("dialog", { name: `Replace the secret of Dated ${t}` });
+  await expect(replace.getByLabel("Expires on (optional)")).toHaveValue("");
+  await expect(replace).toContainText(`The old secret's date: ${day(40)}.`);
+  await expect(replace.getByLabel("Note (optional)")).toHaveValue(/Contents: read/);
+  if (SHOTS) await replace.screenshot({ path: `${SHOTS}/023-replace.png` });
+  await replace.getByLabel("New token").fill(`ghp_e2e${t}fresh`);
+  await replace.getByRole("button", { name: "Replace secret" }).click();
+  await expect(replace).toBeHidden();
+  await expect(row).toContainText("••••resh");
+  await expect(row).not.toContainText(day(40));
+});
+
+// 023-AC47: the reminder's time and zone are saved for the account, and the credential form tells them.
+test("the reminder time is set on the settings page", async ({ page }) => {
+  await page.goto("/settings");
+  const form = page.getByRole("form", { name: "Expiry reminders" });
+  await form.getByLabel("Time", { exact: true }).fill("08:15");
+  await form.getByLabel("Time zone").fill("Europe/Paris");
+  await form.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved the reminder time")).toBeVisible();
+  await page.reload();
+  await expect(form.getByLabel("Time", { exact: true })).toHaveValue("08:15");
+  await expect(form.getByLabel("Time zone")).toHaveValue("Europe/Paris");
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/023-settings.png` });
+  await page.goto("/settings/credentials");
+  await page.getByRole("button", { name: "Add credential" }).click();
+  await page.getByLabel("Expires on (optional)").fill("2099-01-15");
+  await expect(page.getByText("on 2099-01-08 at 08:15 (Europe/Paris)")).toBeVisible();
 });
 
 // 001-AC22: the actor filter lists who acted and narrows the view with the target type.

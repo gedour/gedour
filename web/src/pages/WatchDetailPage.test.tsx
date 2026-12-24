@@ -140,4 +140,19 @@ describe("WatchDetailPage", () => {
     renderApp("/watches/w1");
     expect(screen.getByLabelText("Loading watch")).toBeInTheDocument();
   });
+
+  // 023-AC35: the watch says when its credential expires.
+  it("shows the credential's expiry", async () => {
+    mockApi({
+      "/api/v1/watches/w1": watch({ credential_id: "c1" }),
+      "/api/v1/watches/w1/events": { items: [] },
+      "/api/v1/watches/w1/states": { items: [] },
+      "/api/v1/credentials": {
+        items: [credential({ expires_on: "2027-01-15", expires_in_days: 0 })],
+      },
+    });
+    renderApp("/watches/w1");
+    const config = await screen.findByRole("region", { name: "Configuration" });
+    expect(await within(config).findByText("Expires today")).toBeInTheDocument();
+  });
 });

@@ -272,10 +272,17 @@ func (s *Server) current() string {
 	return s.set
 }
 
+// RefusedToken starts a GitHub token every route answers 401, like an expired one.
+const RefusedToken = "force401"
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.hits[r.URL.EscapedPath()]++
 	s.mu.Unlock()
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+RefusedToken) {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 

@@ -408,6 +408,7 @@ export function WatchForm({ initial }: { initial?: Watch }) {
                 >
                   Add a credential
                 </Link>
+                , or replace the secret of one there: its watches need no edit.
               </>
             }
           >

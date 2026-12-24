@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, KeyRound, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -9,13 +9,23 @@ import {
   deleteCredential,
   listCredentials,
   replaceCredentialSecret,
+  updateCredential,
 } from "@/api/client";
+import { CredentialSettingsFields, ExpiryBadge } from "@/components/CredentialSettings";
 import { EmptyState } from "@/components/EmptyState";
 import { ErrorState } from "@/components/ErrorState";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogActions } from "@/components/ui/dialog";
 import { Field, inputClass } from "@/components/ui/field";
 import { useToast } from "@/hooks/toast";
+import {
+  changedSettings,
+  dateError,
+  NO_SETTINGS,
+  settingsFields,
+  settingsOf,
+  warnDaysOf,
+} from "@/lib/expiry";
 import { fieldErrors, problemText, unplaced } from "@/lib/problems";
 import { CREDENTIAL_KINDS, credentialLabel } from "@/lib/watchKinds";
 import { cn } from "@/lib/utils";
@@ -26,7 +36,16 @@ const PENDING_POLL_MS = 5_000;
 
 const watchCount = (n: number) => (n === 1 ? "1 watch" : `${n} watches`);
 
-const SKELETON_WIDTHS = ["w-28", "w-24", "w-16", "w-14", "w-20", "w-24"];
+/** Puts a stored credential's answer in every cached list. */
+async function cacheCredential(client: QueryClient, c: Credential) {
+  // A refresh sent before the change would bring back the old row, and "0 waiting" while no watch ran yet.
+  await client.cancelQueries({ queryKey: ["credentials"] });
+  client.setQueriesData<Credential[]>({ queryKey: ["credentials"] }, (list) =>
+    list?.map((x) => (x.id === c.id ? c : x)),
+  );
+}
+
+const SKELETON_WIDTHS = ["w-28", "w-24", "w-16", "w-14", "w-20", "w-20", "w-24"];
 
 export function CredentialsPage() {
   const query = useQuery({
@@ -93,14 +112,15 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
       },
       { replace: true },
     );
+  const [editing, setEditing] = useState<Credential | null>(null);
   const [deleting, setDeleting] = useState<Credential | null>(null);
   return (
     <div className="relative overflow-x-auto rounded-xl border border-line bg-surface">
-      <table className="w-full min-w-[640px] text-left text-sm" aria-busy={loading}>
+      <table className="w-full min-w-[760px] text-left text-sm" aria-busy={loading}>
         <caption className="sr-only">Credentials</caption>
         <thead className="border-b border-line text-xs tracking-wide text-muted uppercase">
           <tr>
-            {["Name", "Kind", "Username", "Secret", "Used by"].map((h) => (
+            {["Name", "Kind", "Username", "Secret", "Expires", "Used by"].map((h) => (
               <th key={h} scope="col" className="px-4 py-3 font-medium">
                 {h}
               </th>
@@ -135,6 +155,11 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
                       <KeyRound aria-hidden className="size-3.5 text-muted" />
                       {c.name}
                     </span>
+                    {c.note && (
+                      <p className="mt-1 max-w-xs text-xs font-normal break-words whitespace-pre-line text-muted">
+                        {c.note}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-muted">{credentialLabel(c.kind)}</td>
                   <td className="px-4 py-3">
@@ -145,6 +170,16 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
                     aria-label={c.last4 ? `ends in ${c.last4}` : "hidden"}
                   >
                     ••••{c.last4}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="flex flex-col gap-1">
+                      {c.expires_on ? (
+                        <span className="whitespace-nowrap">{c.expires_on}</span>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                      <ExpiryBadge credential={c} />
+                    </span>
                   </td>
                   <td className="px-4 py-3 text-muted">
                     <span className="flex flex-col">
@@ -163,6 +198,9 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
                     <Button variant="ghost" size="sm" onClick={() => setReplacing(c.id)}>
                       Replace secret
                     </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setEditing(c)}>
+                      Edit
+                    </Button>
                     <Button variant="ghost" size="sm" onClick={() => setDeleting(c)}>
                       Delete
                     </Button>
@@ -176,6 +214,13 @@ function CredentialTable({ items, loading }: { items: Credential[]; loading: boo
         credential={items.find((c) => c.id === params.get("replace")) ?? null}
         onClose={() => setReplacing(null)}
       />
+      <Dialog
+        open={editing !== null}
+        title={`Edit ${editing?.name ?? ""}`}
+        onClose={() => setEditing(null)}
+      >
+        {editing && <EditForm credential={editing} onClose={() => setEditing(null)} />}
+      </Dialog>
       <DeleteDialog credential={deleting} onClose={() => setDeleting(null)} />
     </div>
   );
@@ -239,6 +284,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const [kind, setKind] = useState<CredentialKind>("github_token");
   const [username, setUsername] = useState("");
   const [secret, setSecret] = useState("");
+  const [settings, setSettings] = useState(NO_SETTINGS);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const client = useQueryClient();
   const toast = useToast();
@@ -254,20 +300,25 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
         kind,
         secret,
         username: kind === "registry_basic" ? username : undefined,
+        expires_on: settings.expiresOn || undefined,
+        expiry_warn_days: warnDaysOf(settings),
+        note: settings.note || undefined,
       }),
     onSuccess: (c) => {
       void client.invalidateQueries({ queryKey: ["credentials"] });
       toast(`Saved ${c.name}`);
       setName("");
       setUsername("");
+      setSettings(NO_SETTINGS);
       close();
     },
     onError: (err) => setErrors(fieldErrors(err)),
   });
-  const submit = (e: FormEvent) => {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setErrors({});
-    create.mutate();
+    const bad = dateError(e.currentTarget);
+    setErrors(bad ?? {});
+    if (!bad) create.mutate();
   };
   return (
     <Dialog open={open} title="Add a credential" onClose={close}>
@@ -276,6 +327,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
           "name",
           "kind",
           "secret",
+          ...settingsFields(settings),
           ...(kind === "registry_basic" ? ["username"] : []),
         ]).map((m) => (
           <p key={m} role="alert" className="text-sm text-rose-700 dark:text-rose-300">
@@ -318,6 +370,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
           onChange={setSecret}
           error={errors.secret}
         />
+        <CredentialSettingsFields value={settings} onChange={setSettings} errors={errors} />
         <DialogActions>
           <Button type="button" variant="ghost" onClick={close}>
             Cancel
@@ -354,18 +407,21 @@ function ReplaceForm({ credential, onClose }: { credential: Credential; onClose:
   const login = credential.kind === "registry_basic";
   const [username, setUsername] = useState(credential.username ?? "");
   const [secret, setSecret] = useState("");
+  // The date starts empty: the stored one is the old secret's.
+  const [initial] = useState(() => ({ ...settingsOf(credential), expiresOn: "" }));
+  const [settings, setSettings] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const client = useQueryClient();
   const toast = useToast();
   const replace = useMutation({
     mutationFn: () =>
-      replaceCredentialSecret(credential.id, { secret, username: login ? username : undefined }),
+      replaceCredentialSecret(credential.id, {
+        secret,
+        username: login ? username : undefined,
+        ...changedSettings(initial, settings),
+      }),
     onSuccess: async (c) => {
-      // A refresh sent before the replacement would bring back its counts: "0 waiting" while no watch ran yet.
-      await client.cancelQueries({ queryKey: ["credentials"] });
-      client.setQueriesData<Credential[]>({ queryKey: ["credentials"] }, (list) =>
-        list?.map((x) => (x.id === c.id ? c : x)),
-      );
+      await cacheCredential(client, c);
       void client.invalidateQueries({ queryKey: ["watches"] });
       void client.invalidateQueries({ queryKey: ["watch"] });
       toast(`Replaced the secret of ${c.name}`);
@@ -379,9 +435,10 @@ function ReplaceForm({ credential, onClose }: { credential: Credential; onClose:
       className="flex flex-col gap-4"
       onSubmit={(e) => {
         e.preventDefault();
-        setErrors({});
-        // Here, not in the mutation: skipped once this form is gone, so a late answer never closes another dialog.
-        replace.mutate(undefined, { onSuccess: onClose });
+        const bad = dateError(e.currentTarget);
+        setErrors(bad ?? {});
+        // onClose here, not in the mutation: skipped once this form is gone, so a late answer never closes another dialog.
+        if (!bad) replace.mutate(undefined, { onSuccess: onClose });
       }}
     >
       <p className="text-sm text-muted">
@@ -389,7 +446,11 @@ function ReplaceForm({ credential, onClose }: { credential: Credential; onClose:
         {credential.used_by_count > 0 &&
           " Those not paused run at once with the new secret; nothing else changes on them."}
       </p>
-      {unplaced(errors, ["secret", ...(login ? ["username"] : [])]).map((m) => (
+      {unplaced(errors, [
+        "secret",
+        ...settingsFields(settings),
+        ...(login ? ["username"] : []),
+      ]).map((m) => (
         <p key={m} role="alert" className="text-sm text-rose-700 dark:text-rose-300">
           {m}
         </p>
@@ -401,12 +462,62 @@ function ReplaceForm({ credential, onClose }: { credential: Credential; onClose:
         onChange={setSecret}
         error={errors.secret}
       />
+      <CredentialSettingsFields
+        value={settings}
+        onChange={setSettings}
+        errors={errors}
+        previousDate={credential.expires_on}
+      />
       <DialogActions>
         <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
         <Button type="submit" variant="primary" disabled={replace.isPending}>
           {replace.isPending ? "Replacing…" : "Replace secret"}
+        </Button>
+      </DialogActions>
+    </form>
+  );
+}
+
+function EditForm({ credential, onClose }: { credential: Credential; onClose: () => void }) {
+  const [initial] = useState(() => settingsOf(credential));
+  const [settings, setSettings] = useState(initial);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const client = useQueryClient();
+  const toast = useToast();
+  const save = useMutation({
+    mutationFn: () => updateCredential(credential.id, changedSettings(initial, settings)),
+    onSuccess: async (c) => {
+      await cacheCredential(client, c);
+      toast(`Saved ${c.name}`);
+    },
+    onError: (err) => setErrors(fieldErrors(err)),
+  });
+  return (
+    <form
+      noValidate
+      aria-label="Credential settings"
+      className="flex flex-col gap-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const bad = dateError(e.currentTarget);
+        setErrors(bad ?? {});
+        if (!bad) save.mutate(undefined, { onSuccess: onClose });
+      }}
+    >
+      {unplaced(errors, settingsFields(settings)).map((m) => (
+        <p key={m} role="alert" className="text-sm text-rose-700 dark:text-rose-300">
+          {m}
+        </p>
+      ))}
+      <CredentialSettingsFields value={settings} onChange={setSettings} errors={errors} />
+      <DialogActions>
+        <Button type="button" variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" variant="primary" disabled={save.isPending}>
+          {save.isPending ? "Saving…" : "Save"}
         </Button>
       </DialogActions>
     </form>

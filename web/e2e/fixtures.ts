@@ -90,6 +90,22 @@ export async function api(page: Page) {
     page.request.fetch(path, { method, data, headers: { "X-CSRF-Token": csrf_token } });
 }
 
+/** Stores a credential in its warning period, with a long note, and returns its id; the caller deletes it. */
+export async function expiringCredential(page: Page, name: string) {
+  const res = await (
+    await api(page)
+  )("POST", "/api/v1/credentials", {
+    name,
+    kind: "registry_basic",
+    username: "robot",
+    secret: "e2e-expiring-secret",
+    expires_on: new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10),
+    note: `https://registry.example.test/${"account/".repeat(12)}tokens\nPull only.`,
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  return ((await res.json()) as { id: string }).id;
+}
+
 /**
  * Clicks until the POST to a URL matching url is not a 429, and returns that response. A user's channel and
  * rule tests share one 10 s window, and several specs test as bob.

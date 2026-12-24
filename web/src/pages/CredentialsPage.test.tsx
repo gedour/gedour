@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -40,8 +40,8 @@ describe("CredentialsPage", () => {
     await screen.findByText("GitHub bot");
     const table = screen.getByRole("table", { name: "Credentials" });
     const rows = within(table).getAllByRole("row");
-    expect(rows[1]).toHaveTextContent("GitHub botGitHub token—••••cdef1 watch");
-    expect(rows[2]).toHaveTextContent("RegistryRegistry loginrobot••••2 watches");
+    expect(rows[1]).toHaveTextContent("GitHub botGitHub token—••••cdef—1 watch");
+    expect(rows[2]).toHaveTextContent("RegistryRegistry loginrobot••••—2 watches");
   });
 
   // 001-AC24: loading, empty and error states.
@@ -343,6 +343,212 @@ describe("CredentialsPage", () => {
       expect(screen.getAllByText("Replaced the secret of GitHub bot")).toHaveLength(2),
     );
     expect(router.state.location.search).toBe("?status=error");
+  });
+
+  // 023-AC35: the stored date and note, and a badge from the server's day count.
+  it("shows dates, notes and what expires", async () => {
+    mockApi({
+      "/api/v1/credentials": {
+        items: [
+          credential({
+            name: "soon",
+            expires_on: "2027-01-15",
+            expires_in_days: 3,
+            note: "ask ops",
+          }),
+          credential({ id: "c2", name: "later", expires_on: "2027-06-01", expires_in_days: 140 }),
+          credential({ id: "c3", name: "dead", expires_on: "2027-01-01", expires_in_days: -11 }),
+        ],
+      },
+    });
+    renderApp("/settings/credentials");
+    const row = async (name: string) => (await screen.findByText(name)).closest("tr");
+    expect(await row("soon")).toHaveTextContent("soonask ops");
+    expect(await row("soon")).toHaveTextContent("2027-01-15Expires in 3 days");
+    expect(await row("later")).toHaveTextContent("2027-06-010 watches");
+    expect(await row("dead")).toHaveTextContent("2027-01-01Expired0 watches");
+  });
+
+  // 023-AC33: the settings are optional on create, and the days come with a date only.
+  it("creates a credential with a date and a note", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": (_: URL, init?: RequestInit) =>
+        init?.method === "POST"
+          ? Response.json(credential(), { status: 201 })
+          : Response.json({ items: [] }),
+    });
+    renderApp("/settings/credentials");
+    const add = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Add credential" }));
+      const dialog = screen.getByRole("dialog");
+      await userEvent.type(within(dialog).getByLabelText("Name"), "gh");
+      await userEvent.type(within(dialog).getByLabelText("Token"), SECRET);
+      return within(dialog);
+    };
+    let dialog = await add();
+    expect(dialog.queryByLabelText("Warn me, days before")).not.toBeInTheDocument();
+    expect(dialog.getByText(/refuse the token from 00:00 UTC on that date/)).toBeVisible();
+    expect(dialog.getByText(/Not encrypted: put no secret here/)).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Save credential" }));
+    await screen.findByText("Saved GitHub bot");
+    expect(lastCall(fn, "/api/v1/credentials", "POST")?.body).toEqual({
+      name: "gh",
+      kind: "github_token",
+      secret: SECRET,
+    });
+
+    dialog = await add();
+    fireEvent.change(dialog.getByLabelText("Expires on (optional)"), {
+      target: { value: "2099-01-15" },
+    });
+    expect(dialog.getByLabelText("Warn me, days before")).toHaveValue(14);
+    // 023-AC47: the hint names the reminder's day and time.
+    expect(dialog.getByText(/a reminder goes out on 2099-01-08 at 14:30 \(UTC\)/)).toBeVisible();
+    await userEvent.type(dialog.getByLabelText("Note (optional)"), "scopes: repo");
+    await userEvent.click(dialog.getByRole("button", { name: "Save credential" }));
+    await waitFor(() =>
+      expect(lastCall(fn, "/api/v1/credentials", "POST")?.body).toEqual({
+        name: "gh",
+        kind: "github_token",
+        secret: SECRET,
+        expires_on: "2099-01-15",
+        expiry_warn_days: 14,
+        note: "scopes: repo",
+      }),
+    );
+  });
+
+  // 023-AC33: editing leaves the secret alone, clears a date, and shows a refusal under its field.
+  it("edits the date, the days and the note", async () => {
+    const dated = credential({
+      expires_on: "2099-01-15",
+      expires_in_days: 9,
+      expiry_warn_days: 30,
+      note: "old",
+    });
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [dated] },
+      "/api/v1/credentials/c1": (_: URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body)) as Partial<Credential>;
+        return body.expiry_warn_days === 0
+          ? problem(400, "validation failed", [
+              { location: "body.expiry_warn_days", message: "expected number >= 1" },
+            ])
+          : Response.json(credential({ note: String(body.note) }));
+      },
+    });
+    renderApp("/settings/credentials");
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit GitHub bot" });
+    const days = within(dialog).getByLabelText("Warn me, days before");
+    expect(days).toHaveValue(30);
+    await userEvent.clear(days);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("expected number >= 1")).toBeVisible();
+    expect(days).toBeInvalid();
+    fireEvent.change(within(dialog).getByLabelText("Expires on (optional)"), {
+      target: { value: "" },
+    });
+    const note = within(dialog).getByLabelText("Note (optional)");
+    await userEvent.clear(note);
+    await userEvent.type(note, "new");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved GitHub bot")).toBeInTheDocument();
+    expect(lastCall(fn, "/api/v1/credentials/c1", "PATCH")?.body).toEqual({
+      expires_on: "",
+      note: "new",
+    });
+    expect(screen.queryByText("Expires in 9 days")).not.toBeInTheDocument();
+  });
+
+  // 023-AC34: the replacement edits everything at once; the old date shows but does not carry over.
+  it("replaces the secret with its new settings", async () => {
+    const dated = credential({
+      expires_on: "2027-01-15",
+      expires_in_days: 3,
+      expiry_warn_days: 30,
+      note: "scopes: repo",
+    });
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [dated] },
+      "/api/v1/credentials/c1/secret": () => Response.json(credential()),
+    });
+    renderApp("/settings/credentials");
+    const open = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Replace secret" }));
+      const dialog = within(screen.getByRole("dialog"));
+      expect(dialog.getByLabelText("Expires on (optional)")).toHaveValue("");
+      expect(dialog.getByText("The old secret's date: 2027-01-15.")).toBeVisible();
+      expect(dialog.getByLabelText("Note (optional)")).toHaveValue("scopes: repo");
+      await userEvent.type(dialog.getByLabelText("New token"), SECRET);
+      return dialog;
+    };
+    const dialog = await open();
+    fireEvent.change(dialog.getByLabelText("Expires on (optional)"), {
+      target: { value: "2099-01-15" },
+    });
+    expect(dialog.getByLabelText("Warn me, days before")).toHaveValue(30);
+    await userEvent.type(dialog.getByLabelText("Note (optional)"), ", read");
+    await userEvent.click(dialog.getByRole("button", { name: "Replace secret" }));
+    await screen.findByText("Replaced the secret of GitHub bot");
+    expect(lastCall(fn, "/api/v1/credentials/c1/secret", "PUT")?.body).toEqual({
+      secret: SECRET,
+      expires_on: "2099-01-15",
+      note: "scopes: repo, read",
+    });
+  });
+
+  // A form left open sends what the user changed in it, not what changed elsewhere since.
+  it("does not undo an edit made elsewhere", async () => {
+    let stored = credential({ expires_on: "2099-01-15", expires_in_days: 900, note: "old" });
+    const fn = mockApi({
+      "/api/v1/credentials": () => Response.json({ items: [stored] }),
+      "/api/v1/credentials/c1": () => Response.json(stored),
+      "/api/v1/credentials/c1/secret": () => Response.json(stored),
+    });
+    const { client } = renderApp("/settings/credentials");
+    const elsewhere = async () => {
+      stored = { ...stored, expires_on: "2099-06-01", note: "theirs" };
+      await act(() => client.refetchQueries({ queryKey: ["credentials"] }));
+    };
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    let dialog = within(screen.getByRole("dialog"));
+    await elsewhere();
+    fireEvent.change(dialog.getByLabelText("Warn me, days before"), { target: { value: "20" } });
+    await userEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved GitHub bot");
+    expect(lastCall(fn, "/api/v1/credentials/c1", "PATCH")?.body).toEqual({ expiry_warn_days: 20 });
+
+    stored = { ...stored, note: "old" };
+    await act(() => client.refetchQueries({ queryKey: ["credentials"] }));
+    await userEvent.click(screen.getByRole("button", { name: "Replace secret" }));
+    dialog = within(screen.getByRole("dialog"));
+    await elsewhere();
+    await userEvent.type(dialog.getByLabelText("New token"), SECRET);
+    await userEvent.click(dialog.getByRole("button", { name: "Replace secret" }));
+    await screen.findByText("Replaced the secret of GitHub bot");
+    expect(lastCall(fn, "/api/v1/credentials/c1/secret", "PUT")?.body).toEqual({ secret: SECRET });
+  });
+
+  // The browser reads a half-typed date as empty, which would clear the stored one.
+  it("refuses a half-typed date in every form", async () => {
+    const fn = mockApi({ "/api/v1/credentials": { items: [credential()] } });
+    renderApp("/settings/credentials");
+    for (const [open, send] of [
+      ["Add credential", "Save credential"],
+      ["Replace secret", "Replace secret"],
+      ["Edit", "Save"],
+    ] as const) {
+      await userEvent.click(await screen.findByRole("button", { name: open }));
+      const dialog = within(screen.getByRole("dialog"));
+      const date = dialog.getByLabelText("Expires on (optional)");
+      Object.defineProperty(date, "validity", { value: { badInput: true } });
+      await userEvent.click(dialog.getByRole("button", { name: send }));
+      expect(dialog.getByText("complete the date, or clear it")).toBeVisible();
+      expect(date).toHaveAttribute("aria-invalid", "true");
+      await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    }
+    expect(fn.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([]);
   });
 
   // 001-AC6: deleting a credential in use is refused and the UI names the watches.

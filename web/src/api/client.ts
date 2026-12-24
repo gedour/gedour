@@ -40,6 +40,8 @@ import type {
   PushDevice,
   RegisterPushDeviceBody,
   ReplaceSecretBody,
+  UpdateCredentialBody,
+  UpdateMeBody,
   RuleTestItem,
   StateSnapshot,
   TransferResult,
@@ -193,6 +195,10 @@ export async function getMe(): Promise<Me> {
   return me;
 }
 
+/** Changes the signed-in user's own settings. */
+export const updateMe = (body: UpdateMeBody) =>
+  sendJSON<Pick<Me, "reminder">>("PATCH", "/api/v1/me", body);
+
 /** Ends the session; resolves to where the browser must go next (the provider's logout, or the signed-out page). */
 export async function logout(): Promise<string> {
   const { redirect } = (await (await request("/auth/logout", { method: "POST" })).json()) as {
@@ -277,6 +283,8 @@ export async function listCredentials(kind?: CredentialKind): Promise<Credential
 }
 export const createCredential = (body: CreateCredentialBody) =>
   sendJSON<Credential>("POST", "/api/v1/credentials", body);
+export const updateCredential = (id: string, body: UpdateCredentialBody) =>
+  sendJSON<Credential>("PATCH", credentialPath(id), body);
 export const replaceCredentialSecret = (id: string, body: ReplaceSecretBody) =>
   sendJSON<Credential>("PUT", `${credentialPath(id)}/secret`, body);
 export const deleteCredential = (id: string) => sendJSON<undefined>("DELETE", credentialPath(id));

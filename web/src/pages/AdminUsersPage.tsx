@@ -611,8 +611,8 @@ function TransferDialog({
       </div>
       {w?.credential_name && target && (
         <p className="text-sm text-muted">
-          Its credential {w.credential_name} moves with it, unless another watch of{" "}
-          {accountName(target.owner)} uses it.
+          Its credential {w.credential_name} moves with it, with its expiry date and note, unless
+          another watch of {accountName(target.owner)} uses it.
         </p>
       )}
       {error && (

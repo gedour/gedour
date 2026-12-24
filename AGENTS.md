@@ -49,6 +49,7 @@
   `GEDOUR_ALLOW_PRIVATE_NETS` (that one also opens webhook and Nextcloud Talk targets).
 - Playwright specs import `test` from `e2e/fixtures.ts` (CSP guard); the `setup` project signs alice,
   bob and erin in from the gate (`signInFromGate`) and stores their sessions in `web/playwright/.auth/`.
+  `watches.spec.ts` leaves alice's reminder at 08:15 Europe/Paris; a11y and 375 px create, then delete, a credential of bob's no watch uses.
   Erin belongs to `rule-picker.spec.ts` (2000 paused watches): no other spec signs in as erin.
 
 ## Go tests without a frontend build

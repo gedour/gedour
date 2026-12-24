@@ -294,3 +294,7 @@ from `goose_db_version`. They erase dates, days, notes and reminder settings.
   schedule accepts it too.
 - [speculative] One pass sends 8 reminders at a time whatever the channel type, within 5 minutes. Behind a Telegram API that
   hangs, the channels left wait for the try an hour later. To revisit past some twenty Telegram channels.
+- [exotic] An e2e test that computes a date just before 00:00 UTC and reads the page just after fails. The Go tests with dates
+  relative to today share this.
+- [exotic] During a rolling update, a new page answered by an old pod shows "Expires in undefined days" and the Settings page
+  fails to render. A reload after the update fixes both.

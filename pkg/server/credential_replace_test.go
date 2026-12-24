@@ -454,3 +454,20 @@ func TestDocsDescribeReplacement(t *testing.T) {
 		t.Error("README.md does not say that a key's new credential waits under a rate limit")
 	}
 }
+
+// 023-AC36: README covers the expiry settings, the digest line, the reminder, the API, a transfer and the migrations.
+func TestDocsDescribeExpiry(t *testing.T) {
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(raw)), " ")
+	for _, want := range []string{"### Expiry dates", "put no secret in it", "a line at the top of every [digest]", "A digest with no event to list is not sent",
+		"Settings > Expiry reminders (14:30 UTC until you save one)", "Everyone who reads a channel sees the credential's name and date",
+		"`PATCH {expires_on, expiry_warn_days, note}`", "a `PUT` without `expires_on` clears the date", "with its expiry date and note, renamed",
+		"Credential expiry (migrations 30 and 31)", "reruns no watch", "They erase the dates, days, notes and reminder times"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("README.md: no %q", want)
+		}
+	}
+}

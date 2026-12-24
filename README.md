@@ -146,8 +146,8 @@ The compose realm (`deploy/keycloak/realm.json`) is set up this way.
 - Both are audited (`user.disable`, `user.enable`) with the status before and after; a disable also holds
   `revoked_api_key_count` when it revoked any.
 - Transfer (an account's watch count opens its watches): the watch goes to another active account. Its
-  credential goes with it, renamed `<name> (transferred)` (then `(transferred 2)`, ...) on a name clash;
-  the secret still decrypts. A credential another watch of the old owner uses refuses the transfer (409,
+  credential goes with it, with its expiry date and note, renamed `<name> (transferred)` (then `(transferred 2)`, ...) on a
+  name clash; the secret still decrypts. A credential another watch of the old owner uses refuses the transfer (409,
   those watches listed). A due time gone stale moves to now. The old
   owner loses access; its rules targeting that watch stay and route nothing while it does not own the watch
   (a transfer back restores routing).
@@ -436,9 +436,9 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
 When a token expires, or the forge starts refusing it, replace its secret in place: the watches using it need no edit
 and keep their history.
 
-1. Create the new token on the forge. Leave the old one valid for now, if it still is.
+1. Create the new token on the forge; the credential's note may say which one. Leave the old one valid for now, if it still is.
 2. Settings > Credentials > Replace secret, or "Check or replace its credential" on a failing watch. A registry login
-   can change its username there too.
+   can change its username there too. Type the new token's expiry date: the old one does not stay.
 3. Every unpaused watch using the credential runs at once, even one held by a rate limit. Wait until the page shows none
    waiting to run and none failing. Paused watches are not checked: resume them to be sure.
 4. Revoke the old token.
@@ -447,6 +447,28 @@ This proves that gedour can read with the new token, not that it has every permi
 `github_schedules` watch whose token may not re-enable a workflow does not fail, for one: compare the permissions.
 
 After a wrong secret, GitHub may refuse the right one too for a few minutes: wait, then "Run all" on the Watches page.
+
+### Expiry dates
+
+A credential can have an expiry date, a number of days to be warned before it (14 by default, 1 to 365) and a note, all
+optional and typed by you: gedour does not read the date from the forge. Days are counted in UTC, and GitLab refuses a
+token from 00:00 UTC on its date. The note is plain text, stored in clear: put no secret in it. It never appears in a
+message, over MCP or in the audit log, which only says that it changed.
+
+From the first warning day, and once expired, a badge shows on the Credentials page and on the page of each watch using the
+credential. For a credential that at least one watch uses, you also get:
+
+- a line at the top of every [digest](#routing-and-channels) sent to your Telegram, Nextcloud Talk, email and Web Push
+  channels, before and after the date. It names up to 3 credentials (Web Push: 1), those still to expire first, soonest
+  first, then the expired ones, latest first, and counts the others as "+N more";
+- a reminder, one message for the expiry alone, when half the warning days are left and no digest has warned you since the
+  secret, the date or the owner last changed. A digest with no event to list is not sent, so a quiet week would otherwise
+  hide it.
+
+The reminder goes to the channels of your digest rules, or of all your rules when none of those takes a digest, at the
+time and in the zone set under Settings > Expiry reminders (14:30 UTC until you save one), by 00:00 UTC on the date at the latest, and at once when that time has passed. One accepted channel is
+enough; when all fail, it is tried again each hour until the end of the expiry date. Webhook and script channels never
+get it. Everyone who reads a channel sees the credential's name and date.
 
 ## Routing and channels
 
@@ -877,6 +899,12 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
 - Releases box (no migration). An older image ignores `releases: false` and reads the missing `releases` list
   of such a watch as an empty one, so its first run fires `release.published` for up to 50 old releases.
   Before going back, check "releases" again on those watches and let one run succeed.
+- Credential expiry (migrations 30 and 31). They add columns to `credentials` and `users`. Replace secrets once the rolling
+  update is over: a pod of the previous version answers 400 to the new fields and 405 to `PATCH`, and a replacement it
+  accepts keeps the old expiry date and reruns no watch ("Run all" does). Its digests have no expiry line. A page or a
+  script of the previous version that replaces a secret on a new pod clears the date. Rollback: deploy the older image
+  first, then run migration 31's `Down` section, then 30's, by hand (`psql`) and delete versions 31 and 30 from
+  `goose_db_version`. They erase the dates, days, notes and reminder times.
 
 ## Endpoints
 
@@ -893,7 +921,8 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   `auth=failed` added; the rest of `return_to`, fragment included, is kept as sent.
 - `POST /auth/logout` (with `X-CSRF-Token`): ends the session and answers `{"redirect": "<url>"}`, the
   provider's `end_session_endpoint` (so its session ends too), or `/auth/signed-out` when it has none.
-- `GET /api/v1/me`: current user and the CSRF token to send as `X-CSRF-Token` on every non-GET call.
+- `GET /api/v1/me`: current user, their `reminder` (`{time, tz}`) and the CSRF token to send as `X-CSRF-Token` on every
+  non-GET call. `PATCH /api/v1/me {reminder: {time, tz}}` changes the reminder.
   A missing or stale token answers 403 problem+json with `title: "CSRF token invalid"`; refetch
   `/api/v1/me` and retry once.
 - `GET /api/v1/audit`: audit entries, newest first (`target_type`, `actor`, `from`, `to`, `cursor`, `limit`).
@@ -910,9 +939,11 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   runs at once: the change wakes a worker. Resume also runs at once. `POST /api/v1/watches/run` does the same for every unpaused
   watch the caller owns and answers `{scheduled}`.
 - Watches are private to their owner: another user's watch answers 404 on every watch route, as an unknown one does.
-- `/api/v1/credentials` (`GET`, `POST`), `/api/v1/credentials/{id}` (`GET`, `DELETE`, 409 while a watch uses
-  it), `PUT /api/v1/credentials/{id}/secret` (`{secret, username}`, the username for a registry login only; absent, it
-  stays), which also makes the credential's unpaused watches due. Secrets are write-only; responses carry `last4`
+- `/api/v1/credentials` (`GET`, `POST`), `/api/v1/credentials/{id}` (`GET`, `PATCH {expires_on, expiry_warn_days, note}`,
+  `DELETE`, 409 while a watch uses it), `PUT /api/v1/credentials/{id}/secret` (`{secret, username, expires_on,
+  expiry_warn_days, note}`, the username for a registry login only), which also makes the credential's unpaused watches
+  due. An absent field stays, except that a `PUT` without `expires_on` clears the date: it was the old secret's. An empty
+  `expires_on` or `note` clears it. `expires_in_days` counts from today in UTC. Secrets are write-only; responses carry `last4`
   (empty for secrets under 16 characters), `used_by_count`, and over the unpaused watches `failing_count` (last run
   failed) and `pending_count` (due, running or held by a rate limit). Credentials are private to their owner.
 

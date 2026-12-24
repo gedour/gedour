@@ -33,6 +33,10 @@ export function credential(over: Partial<Credential> = {}): Credential {
     used_by_count: 0,
     failing_count: 0,
     pending_count: 0,
+    expires_on: null,
+    expiry_warn_days: 14,
+    expires_in_days: null,
+    note: "",
     ...over,
   };
 }

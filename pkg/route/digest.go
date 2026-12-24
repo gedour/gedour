@@ -357,6 +357,16 @@ func (d *Deliverer) deliverDigest(stop context.Context, j claimed) {
 			return
 		}
 	}
+	var warn []expiring
+	if err == nil && !j.poll {
+		var xerr error
+		if warn, xerr = expiringOf(ctx, d.pool, ch.OwnerID); xerr != nil {
+			// The events still go out (023-AC32).
+			log.Error("credential_expiry_load_failed", zap.Error(xerr))
+		}
+		dg.Expiring = notices(warn)
+	}
+	reached := 0
 	switch {
 	case err == nil && ch.Type == notify.TypeWebPush:
 		var rule *notify.Rule
@@ -364,12 +374,19 @@ func (d *Deliverer) deliverDigest(stop context.Context, j claimed) {
 			// One priority per poll group (claimSingles): a high group keeps its high urgency (005).
 			rule = dg.Deliveries[0].Rule
 		}
-		_, err = pushFanOut(ctx, d.pool, d.box, d.sender, ch, ids, func(c notify.WebPushConfig) ([]byte, string) {
+		reached, err = pushFanOut(ctx, d.pool, d.box, d.sender, ch, ids, func(c notify.WebPushConfig) ([]byte, string) {
 			open := d.sender.PushOpen(c.ReadOnOpen, ch.OwnerID, dg.Deliveries...)
 			return notify.PushDigestPayload(dg, ch.ID, c.Silent, open), notify.PushUrgency(c.Silent, rule)
 		})
 	case err == nil:
-		err = d.sender.SendDigest(ctx, ch, dg)
+		if err = d.sender.SendDigest(ctx, ch, dg); err == nil {
+			reached = 1
+		}
+	}
+	if reached > 0 {
+		if werr := recordWarned(context.WithoutCancel(ctx), d.pool, warn); werr != nil {
+			log.Error("credential_expiry_record_failed", zap.Error(werr))
+		}
 	}
 	typ := ch.Type
 	if typ == "" {

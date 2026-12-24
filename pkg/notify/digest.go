@@ -21,8 +21,50 @@ type Digest struct {
 	Poll bool
 	// Link ends a Telegram or Talk message with one inbox link (017 gedour_link); a cut one's "+N more" is that link.
 	Link bool
+	// Expiring are the owner's credentials to warn of, most pressing first (023).
+	Expiring []Expiry
 	// upstream rewrites each event's upstream URL (021 read_on_open), set by SendDigest; nil: as is.
 	upstream func(Delivery, string) string
+}
+
+// Expiry is a credential close to its expiry date, or past it.
+type Expiry struct {
+	Name string
+	// Date is YYYY-MM-DD; Days counts from today to it, in UTC.
+	Date string
+	Days int
+}
+
+const (
+	maxExpiryLines = 3
+	maxExpiryName  = 60
+)
+
+func (x Expiry) line() string {
+	name := []rune(oneLine(x.Name))
+	if len(name) > maxExpiryName {
+		name = append(name[:maxExpiryName-1], '…')
+	}
+	when := "expires in " + plural(x.Days, "day") + " (" + x.Date + ")"
+	switch {
+	case x.Days < 0:
+		when = "expired on " + x.Date
+	case x.Days == 0:
+		when = "expires today (" + x.Date + ")"
+	}
+	return "Credential " + string(name) + " " + when
+}
+
+// expiryLines are the first limit credentials, one line each, then how many more there are.
+func expiryLines(xs []Expiry, limit int) []string {
+	var out []string
+	for _, x := range xs[:min(limit, len(xs))] {
+		out = append(out, x.line())
+	}
+	if n := len(xs) - limit; n > 0 {
+		out = append(out, "+"+plural(n, "more credential")+" expiring")
+	}
+	return out
 }
 
 type digestGroup struct {
@@ -55,6 +97,8 @@ func groups(ds []Delivery, upstream func(Delivery, string) string) []digestGroup
 // digestStyle renders a digest in one channel's markup.
 type digestStyle struct {
 	header, group func(string) string
+	notice        func(string) string // an expiry line, under the header
+	noticeEnd     string              // closes the last one
 	item          func(Message) string
 	more          func(n int) string
 	sep           string
@@ -71,12 +115,19 @@ func (dg Digest) count() string {
 	return plural(len(dg.Deliveries), "unread event")
 }
 
-// render lists ds by watch. Over the cap it stops before the first line that does not fit and ends
+// render lists ds by watch, under the credentials to warn of, which no cap cuts. Over the cap it stops before the first line that does not fit and ends
 // with "+N more", never leaving a watch heading without an event under it.
 func (st digestStyle) render(dg Digest) string {
 	ds := dg.Deliveries
 	gs := groups(ds, dg.upstream)
 	parts := []string{st.header(dg.count())}
+	for _, l := range expiryLines(dg.Expiring, maxExpiryLines) {
+		parts = append(parts, st.notice(l))
+	}
+	top := len(parts)
+	if top > 1 {
+		parts[top-1] += st.noticeEnd
+	}
 	for _, g := range gs {
 		parts = append(parts, st.group(g.watch))
 		for _, m := range g.msgs {
@@ -90,8 +141,8 @@ func (st digestStyle) render(dg Digest) string {
 	if (st.limit == 0 || st.size(full) <= st.limit) && (st.maxItems == 0 || len(ds) <= st.maxItems) {
 		return full
 	}
-	parts = parts[:1]
-	used := st.size(parts[0])
+	parts = parts[:top]
+	used := st.size(strings.Join(parts, st.sep))
 	reserve := st.size(st.sep + st.more(len(ds)))
 	listed := 0
 outer:
@@ -130,6 +181,7 @@ func TelegramDigest(dg Digest, inbox string) string {
 	return digestStyle{
 		header: func(s string) string { return "<b>" + html.EscapeString(s) + "</b>" },
 		group:  func(w string) string { return "\n<b>" + html.EscapeString(w) + "</b>" },
+		notice: html.EscapeString,
 		item: func(m Message) string {
 			if m.URL == "" {
 				return "• " + html.EscapeString(m.Summary)
@@ -155,6 +207,7 @@ func TalkDigest(dg Digest, inbox string) string {
 	return digestStyle{
 		header: func(s string) string { return "**" + talkEscaper.Replace(s) + "**" },
 		group:  func(w string) string { return "\n**" + talkEscaper.Replace(w) + "**" },
+		notice: func(l string) string { return talkEscaper.Replace(l) },
 		item: func(m Message) string {
 			text := talkEscaper.Replace(m.Summary)
 			if u := talkLink(m.URL); u != "" && utf8.RuneCountInString(u) <= maxTalkLink {
@@ -184,6 +237,7 @@ func MailDigest(dg Digest, inbox string) Message {
 	body := digestStyle{
 		header: func(string) string { return "" },
 		group:  func(w string) string { return w },
+		notice: func(l string) string { return l }, noticeEnd: "\r\n",
 		item: func(m Message) string {
 			if m.URL == "" {
 				return "- " + m.Summary
@@ -241,7 +295,7 @@ func (s *Sender) digestUpstream(on *bool, owner string) func(Delivery, string) s
 	return func(d Delivery, u string) string { return s.upstream(readOnOpen(on), owner, d.Event.ID, u) }
 }
 
-// PushDigestPayload is the Web Push digest of a channel: the count as title, the first watch names as body,
+// PushDigestPayload is the Web Push digest of a channel: the count as title, the first watch names as body, after the credential closest to its expiry,
 // opening the inbox, or open (PushOpen) when set; the tag per channel lets one channel's digest replace its
 // last without hiding another's.
 // A poll's tag is its lead delivery's: it never replaces an earlier poll's notification still unseen.
@@ -254,5 +308,5 @@ func PushDigestPayload(dg Digest, channelID string, silent bool, open string) []
 	if dg.Poll {
 		tag = "gedour-poll-" + strconv.FormatInt(dg.ID, 10)
 	}
-	return fitPush(PushMessage{Title: dg.count(), Body: strings.Join(names, ", "), URL: cmp.Or(open, "/inbox"), Tag: tag, Silent: silent})
+	return fitPush(PushMessage{Title: dg.count(), Body: strings.Join(append(expiryLines(dg.Expiring, 1), strings.Join(names, ", ")), "\n"), URL: cmp.Or(open, "/inbox"), Tag: tag, Silent: silent})
 }

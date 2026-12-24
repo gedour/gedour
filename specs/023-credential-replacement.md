@@ -190,12 +190,12 @@ edited at any time, and in the same step as the replacement.
 
 ## Data model impact (summary)
 
-One additive migration, with no backfill. On `credentials`:
+Two additive migrations, one per table so that neither locks both, with no backfill. On `credentials`:
 
 - `expires_on date`, null without a date.
 - `expiry_warn_days smallint NOT NULL DEFAULT 14`, checked between 1 and 365.
 - `note text NOT NULL DEFAULT ''`, checked at 1000 characters.
-- `expiry_warned_at timestamptz`, when a digest or a reminder last warned of it; cleared by a new secret, date or owner.
+- `expiry_warned_at timestamptz`, when a digest or a reminder first warned of it; cleared by a new secret, date or owner.
 - `expiry_notice_at timestamptz`, no reminder try before this time; cleared with it.
 
 On `users`:
@@ -208,8 +208,8 @@ Rolling update: replace secrets once it is over. A pod of the previous version a
 Its digests have no expiry line. A page or a script of the previous version that replaces a secret on a new pod
 clears the date.
 
-Rollback: deploy the older image first, then run the migration's `Down` section by hand and delete its version from
-`goose_db_version`. `Down` erases dates, days, notes and reminder settings.
+Rollback: deploy the older image first, then run the `Down` sections of both by hand, the later first, and delete their versions
+from `goose_db_version`. They erase dates, days, notes and reminder settings.
 
 ## Open questions
 
@@ -283,3 +283,10 @@ Rollback: deploy the older image first, then run the migration's `Down` section 
 - A 401 on a Talk reminder does not pause the channel, as the pause is read from `deliveries`. That is one more failed
   request an hour at most, against Nextcloud's limit of 10 in 30 minutes. A delivery may also start during a
   reminder. Accepted.
+
+## Logged deviations
+
+- [exotic] A Web Push body may lose its expiry line when watch names hold thousands of characters that JSON escapes:
+  `fitPush` cuts raw text by the escaped excess. Other names keep it.
+- [exotic] `PATCH` with `"expires_on": null` keeps the date, although the response writes null for none. The API document
+  says that an empty string clears it, and the response shows the date kept.

@@ -188,6 +188,7 @@ func lockTransferUsers(ctx context.Context, tx pgx.Tx, from, to string) error {
 
 // moveCredential hands the watch's credential to the new owner, renamed on a clash, unless another watch of
 // the old owner still uses it. The secret is not touched: its AAD is the credential id, not the owner.
+// Nobody warned the new owner of its expiry yet.
 func moveCredential(ctx context.Context, tx pgx.Tx, watch, cred, from, to string) (*string, error) {
 	var name string
 	if err := tx.QueryRow(ctx, `SELECT name FROM credentials WHERE id = $1 FOR UPDATE`, cred).Scan(&name); err != nil {
@@ -207,7 +208,7 @@ func moveCredential(ctx context.Context, tx pgx.Tx, watch, cred, from, to string
 		return nil, huma.Error409Conflict("the credential is also used by "+strings.Join(others, ", "), details...)
 	}
 	name = freeName(name, taken)
-	_, err := tx.Exec(ctx, `UPDATE credentials SET owner_id = $2, name = $3, updated_at = now() WHERE id = $1`, cred, to, name)
+	_, err := tx.Exec(ctx, `UPDATE credentials SET owner_id = $2, name = $3, expiry_warned_at = NULL, expiry_notice_at = NULL, updated_at = now() WHERE id = $1`, cred, to, name)
 	// A same-name credential the new owner creates or renames meanwhile surfaces through the unique index.
 	if isNameClash(err) {
 		return nil, huma.Error409Conflict("the new owner changed a credential name meanwhile: retry the transfer")

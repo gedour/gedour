@@ -1,6 +1,6 @@
 # 023 - Credential replacement and expiry
 
-**Status**: in progress
+**Status**: shipped
 **Requested by**: babs
 **Date**: 2026-12-24
 
@@ -78,71 +78,71 @@ edited at any time, and in the same step as the replacement.
 
 ### Replacement
 
-- [ ] **AC1** Given an unpaused watch in error with a backoff in the future, when its credential's secret is replaced, then its `next_run_at` is now and its next run sends the new secret. Its config, states, events and `credential_id` are unchanged.
-- [ ] **AC2** A healthy unpaused watch using the credential becomes due now too.
-- [ ] **AC3** A paused watch keeps its `next_run_at` and stays paused, even with a run in progress.
+- [x] **AC1** Given an unpaused watch in error with a backoff in the future, when its credential's secret is replaced, then its `next_run_at` is now and its next run sends the new secret. Its config, states, events and `credential_id` are unchanged.
+- [x] **AC2** A healthy unpaused watch using the credential becomes due now too.
+- [x] **AC3** A paused watch keeps its `next_run_at` and stays paused, even with a run in progress.
 - [ ] ~~**AC4** A watch held by a rate limit keeps its `next_run_at`.~~ Dropped in review: a person's action overrides the hold, as "Run all" and a session's edit do.
-- [ ] **AC5** Given an unpaused watch with a run in progress that read the old secret, when the secret is replaced and that run then fails with a 401, then the watch is due at once, not after a backoff.
-- [ ] **AC6** Watches using another credential, and other users' watches, keep their `next_run_at`.
-- [ ] **AC7** If the replacement fails (404, 400), no watch is rescheduled.
-- [ ] **AC8** On a watch that uses the credential, a replacement concurrent with an API key's retarget, a transfer or a purge ends without a deadlock retry (`testpg` fails the test on one). Each test fails when the credential is locked first. A watch attached between the two locks causes no deadlock either.
-- [ ] **AC9** The `credential.secret_rotated` audit row still holds the metadata before and after, and neither secret. Credential audit rows do not hold `failing_count`, `pending_count` or `expires_in_days`.
+- [x] **AC5** Given an unpaused watch with a run in progress that read the old secret, when the secret is replaced and that run then fails with a 401, then the watch is due at once, not after a backoff.
+- [x] **AC6** Watches using another credential, and other users' watches, keep their `next_run_at`.
+- [x] **AC7** If the replacement fails (404, 400), no watch is rescheduled.
+- [x] **AC8** On a watch that uses the credential, a replacement concurrent with an API key's retarget, a transfer or a purge ends without a deadlock retry (`testpg` fails the test on one). Each test fails when the credential is locked first. A watch attached between the two locks causes no deadlock either.
+- [x] **AC9** The `credential.secret_rotated` audit row still holds the metadata before and after, and neither secret. Credential audit rows do not hold `failing_count`, `pending_count` or `expires_in_days`.
 
 ### Username
 
-- [ ] **AC10** On a `registry_basic` credential, a `username` sent with the secret replaces both in one call. When it is absent, the stored username stays.
-- [ ] **AC11** A blank `username`, or a `username` on another kind, gets a 400 naming `body.username`, and changes nothing.
+- [x] **AC10** On a `registry_basic` credential, a `username` sent with the secret replaces both in one call. When it is absent, the stored username stays.
+- [x] **AC11** A blank `username`, or a `username` on another kind, gets a 400 naming `body.username`, and changes nothing.
 
 ### Watch edit and count
 
-- [ ] **AC12** Changing, attaching or detaching a watch's credential makes it due now. Sent with an API key while a rate limit holds the watch, it leaves `next_run_at` unchanged. Sending the `credential_id` the watch already has changes nothing.
-- [ ] **AC13** `failing_count` counts the unpaused watches using the credential whose last run ended in `error`. `rate_limited` and paused watches do not count.
-- [ ] **AC21** `pending_count` counts the unpaused watches using the credential that are due or running, or whose last run was `rate_limited`. Right after a replacement it equals the number of unpaused watches using the credential. It is 0 when the owner is disabled, as the worker runs none of their watches.
-- [ ] **AC14** MCP `list_credentials` still returns exactly `id`, `name` and `kind`.
+- [x] **AC12** Changing, attaching or detaching a watch's credential makes it due now. Sent with an API key while a rate limit holds the watch, it leaves `next_run_at` unchanged. Sending the `credential_id` the watch already has changes nothing.
+- [x] **AC13** `failing_count` counts the unpaused watches using the credential whose last run ended in `error`. `rate_limited` and paused watches do not count.
+- [x] **AC21** `pending_count` counts the unpaused watches using the credential that are due or running, or whose last run was `rate_limited`. Right after a replacement it equals the number of unpaused watches using the credential. It is 0 when the owner is disabled, as the worker runs none of their watches.
+- [x] **AC14** MCP `list_credentials` still returns exactly `id`, `name` and `kind`.
 
 ### Expiry date and note
 
-- [ ] **AC22** A credential is created, and changed with `PATCH`, with any of `expires_on` (`YYYY-MM-DD`), `expiry_warn_days` and `note`, and returns them. In a `PATCH`, an absent field stays. An empty `expires_on` means no date on create, `PATCH` and replace, and an empty `note` clears it. A `PATCH` leaves the secret, username and watches unchanged.
-- [ ] **AC23** A malformed `expires_on`, an `expiry_warn_days` outside 1 to 365, and a `note` over 1000 characters or holding a NUL byte each get a 400 naming the field, on every route that takes them. A past date is accepted. Another user's credential is a 404.
-- [ ] **AC24** A replacement stores the `expires_on` sent with it, and clears the stored date when none is sent. It stores `expiry_warn_days` and `note` when sent, and keeps them when absent. If any field is refused, nothing changes: secret, settings and watches.
-- [ ] **AC25** A `PATCH` writes a `credential.updated` audit row with the dates and days before and after. No audit row holds the text of a note. On an update or a replacement, `note_changed` says whether it changed.
-- [ ] **AC26** `expires_in_days` is `expires_on` minus today, in UTC, whatever the database session's time zone, and null without a date. A credential is in its warning period when it is between 0 and `expiry_warn_days`, and expired when it is negative.
+- [x] **AC22** A credential is created, and changed with `PATCH`, with any of `expires_on` (`YYYY-MM-DD`), `expiry_warn_days` and `note`, and returns them. In a `PATCH`, an absent field stays. An empty `expires_on` means no date on create, `PATCH` and replace, and an empty `note` clears it. A `PATCH` leaves the secret, username and watches unchanged.
+- [x] **AC23** A malformed `expires_on`, an `expiry_warn_days` outside 1 to 365, and a `note` over 1000 characters or holding a NUL byte each get a 400 naming the field, on every route that takes them. A past date is accepted. Another user's credential is a 404.
+- [x] **AC24** A replacement stores the `expires_on` sent with it, and clears the stored date when none is sent. It stores `expiry_warn_days` and `note` when sent, and keeps them when absent. If any field is refused, nothing changes: secret, settings and watches.
+- [x] **AC25** A `PATCH` writes a `credential.updated` audit row with the dates and days before and after. No audit row holds the text of a note. On an update or a replacement, `note_changed` says whether it changed.
+- [x] **AC26** `expires_in_days` is `expires_on` minus today, in UTC, whatever the database session's time zone, and null without a date. A credential is in its warning period when it is between 0 and `expiry_warn_days`, and expired when it is negative.
 
 ### Digest line
 
-- [ ] **AC27** A digest sent to a channel of the credential's owner starts, under its header, with "Credential <name> expires in N days (YYYY-MM-DD)" for the credentials in their warning period or expired that a watch uses, within AC29 and AC30. It reads "in 1 day" on the day before, "expires today (YYYY-MM-DD)" on the day, then "expired on YYYY-MM-DD".
-- [ ] **AC28** A credential outside its warning period, without a date, used by no watch, or owned by another user gets no line.
-- [ ] **AC29** Credentials still to expire come first, soonest date first, then expired ones, latest date first; equal dates go by name, then id. After 3 lines, one more says "+N more credentials expiring" ("+1 more credential expiring"). A name is put on one line, cut to 60 characters, then escaped for the channel.
-- [ ] **AC30** A digest over the channel's size limit keeps its expiry lines and cuts events. When no event fits, it still goes out with its header, the expiry lines and "+N more". A Web Push body holds the first line, then the "+N more" one if there are others, then the watch names.
-- [ ] **AC31** A digest whose events were all read, archived or otherwise removed before rendering sends nothing, even with a credential expiring. Messages sent at once, grouped by poll or single, have no expiry line.
-- [ ] **AC32** If the credentials cannot be read, the digest goes out without the lines and the error is logged.
+- [x] **AC27** A digest sent to a channel of the credential's owner starts, under its header, with "Credential <name> expires in N days (YYYY-MM-DD)" for the credentials in their warning period or expired that a watch uses, within AC29 and AC30. It reads "in 1 day" on the day before, "expires today (YYYY-MM-DD)" on the day, then "expired on YYYY-MM-DD".
+- [x] **AC28** A credential outside its warning period, without a date, used by no watch, or owned by another user gets no line.
+- [x] **AC29** Credentials still to expire come first, soonest date first, then expired ones, latest date first; equal dates go by name, then id. After 3 lines, one more says "+N more credentials expiring" ("+1 more credential expiring"). A name is put on one line, cut to 60 characters, then escaped for the channel.
+- [x] **AC30** A digest over the channel's size limit keeps its expiry lines and cuts events. When no event fits, it still goes out with its header, the expiry lines and "+N more". A Web Push body holds the first line, then the "+N more" one if there are others, then the watch names.
+- [x] **AC31** A digest whose events were all read, archived or otherwise removed before rendering sends nothing, even with a credential expiring. Messages sent at once, grouped by poll or single, have no expiry line.
+- [x] **AC32** If the credentials cannot be read, the digest goes out without the lines and the error is logged.
 
 ### Expiry reminder
 
-- [ ] **AC37** Given a credential used by a watch and not expired, when the time of AC40 has come and no message has warned of it since its secret, date or owner last changed, then one reminder goes out. All of this is checked again when the reminder is taken for sending.
-- [ ] **AC38** A digest or a reminder accepted by its channel counts as a warning for every credential it covers, those behind "+N more" included. A failed one does not count. Neither does a Web Push retry that reaches no new device.
-- [ ] **AC39** The reminder goes to the Telegram, Nextcloud Talk, email and Web Push channels of the owner's enabled digest rules. When there are none, it goes to such channels of all the owner's enabled rules. When there are none either, nothing is sent. Another user's channels never get it.
-- [ ] **AC40** The reminder leaves at the owner's reminder time, in their zone, on the day half the warning period is left, rounded up. With 14 days, that is 7 days before the date. It leaves no later than 00:00 UTC on the expiry date, and at once if the credential becomes due after its time. A time skipped or repeated by a clock change follows the digest rule (012-AC2).
-- [ ] **AC45** `GET /api/v1/me` returns `reminder` with `time` and `tz`, 14:30 and null until saved; a null `tz` means UTC. `PATCH /api/v1/me` changes them for the signed-in user only. A time that is not `HH:MM`, or an unknown zone, gets a 400 naming the field.
-- [ ] **AC46** A saved change applies to every reminder not sent yet. It writes a `user.settings_updated` audit row with the values before and after. A purge resets both.
-- [ ] **AC41** One accepted channel is enough: the reminder is not sent again. A Web Push channel accepts when at least one device does. When every channel fails, it is tried again each hour until the end of the expiry date, in UTC. A Talk channel paused after a 401, or with a delivery being sent, is skipped for that try.
-- [ ] **AC42** Replacing the secret, changing the date or transferring the credential starts over: a new reminder may go out. Changing only the days or the note does not. A digest or a reminder being sent during one of these changes does not count as a warning for the new secret, date or owner.
-- [ ] **AC43** Two worker replicas send one reminder, not two. After a crash between the send and its record, it may go out twice.
-- [ ] **AC44** All of an owner's credentials due a reminder go out in one message per channel. It has "Credential expiry" as header ("gedour: Credential expiry" as mail subject), the lines of AC27, AC29 and AC30, no event, and a link to the Credentials page in place of the inbox link. A Web Push reminder opens that page and does not replace a digest notification. A disabled owner gets none.
+- [x] **AC37** Given a credential used by a watch and not expired, when the time of AC40 has come and no message has warned of it since its secret, date or owner last changed, then one reminder goes out. All of this is checked again when the reminder is taken for sending.
+- [x] **AC38** A digest or a reminder accepted by its channel counts as a warning for every credential it covers, those behind "+N more" included. A failed one does not count. Neither does a Web Push retry that reaches no new device.
+- [x] **AC39** The reminder goes to the Telegram, Nextcloud Talk, email and Web Push channels of the owner's enabled digest rules. When there are none, it goes to such channels of all the owner's enabled rules. When there are none either, nothing is sent. Another user's channels never get it.
+- [x] **AC40** The reminder leaves at the owner's reminder time, in their zone, on the day half the warning period is left, rounded up. With 14 days, that is 7 days before the date. It leaves no later than 00:00 UTC on the expiry date, and at once if the credential becomes due after its time. A time skipped or repeated by a clock change follows the digest rule (012-AC2).
+- [x] **AC45** `GET /api/v1/me` returns `reminder` with `time` and `tz`, 14:30 and null until saved; a null `tz` means UTC. `PATCH /api/v1/me` changes them for the signed-in user only. A time that is not `HH:MM`, or an unknown zone, gets a 400 naming the field.
+- [x] **AC46** A saved change applies to every reminder not sent yet. It writes a `user.settings_updated` audit row with the values before and after. A purge resets both.
+- [x] **AC41** One accepted channel is enough: the reminder is not sent again. A Web Push channel accepts when at least one device does. When every channel fails, it is tried again each hour until the end of the expiry date, in UTC. A Talk channel paused after a 401, or with a delivery being sent, is skipped for that try.
+- [x] **AC42** Replacing the secret, changing the date or transferring the credential starts over: a new reminder may go out. Changing only the days or the note does not. A digest or a reminder being sent during one of these changes does not count as a warning for the new secret, date or owner.
+- [x] **AC43** Two worker replicas send one reminder, not two. After a crash between the send and its record, it may go out twice.
+- [x] **AC44** All of an owner's credentials due a reminder go out in one message per channel. It has "Credential expiry" as header ("gedour: Credential expiry" as mail subject), the lines of AC27, AC29 and AC30, no event, and a link to the Credentials page in place of the inbox link. A Web Push reminder opens that page and does not replace a digest notification. A disabled owner gets none.
 
 ### UI
 
-- [ ] **AC33** The create and edit dialogs have an optional date, "Warn me N days before" (14 by default, shown once a date is set) and a note. The date's hint says that some forges refuse the token from 00:00 UTC on that date. The note's hint says it is not encrypted and must hold no secret.
-- [ ] **AC34** The replace dialog has the same fields. The date starts empty, with the previous one shown as text when there was one. The days and the note start with their current values and can be edited. The secret, username and settings are saved together.
-- [ ] **AC47** The Settings page has a reminder time and a time zone, with the zone list of the digest form. Until a zone is saved, the form suggests the browser's and says that reminders use UTC. The date field's hint names the reminder's day and time.
-- [ ] **AC35** The Credentials page shows the date and the note. It and the watch page show a badge, "Expires in N days", "Expires in 1 day", "Expires today" or "Expired", in the warning period and after the date. The badge uses `expires_in_days`, not the browser's clock.
-- [ ] **AC15** The page of a watch whose last run failed and that has a credential, paused or not, shows "Check or replace its credential", a link that opens the replace dialog of that credential. Without a credential there is no such link.
-- [ ] **AC16** `/settings/credentials?replace=<id>` opens the dialog. An unknown id shows the page without a dialog. Closing the dialog removes the parameter.
-- [ ] **AC17** The dialog says how many watches use the credential, and that those not paused run at once. For `registry_basic` it has a username field holding the current username.
-- [ ] **AC18** The Credentials page shows "N failing" next to the watch count when `failing_count` is above 0, and "N waiting to run" when `pending_count` is above 0. After a replacement it takes the counts from the response, so it never shows those from before. While any `pending_count` is above 0, it refreshes every 5 s without a reload. A failed refresh keeps the last counts and tries again.
-- [ ] **AC19** The watch form's credential hint says a stored secret can be replaced without editing watches, and links to the Credentials page.
-- [ ] **AC20** README explains the replacement: create the new token, replace the secret, wait until the page shows no watch waiting and none failing, resume and check paused watches, then revoke the old token. It says that this proves collection only: a token refused when re-enabling a workflow does not make its watch fail, so check the new token's permissions too. It says that after a wrong secret GitHub may refuse the right one for a few minutes: wait, then "Run all". The README's list of a key's edits that wait under a rate limit names a new credential. `go test ./pkg/server -run TestDocs` is green.
-- [ ] **AC36** README describes the date, the days, the note, the digest line, the reminder and its time setting, and says that everyone reading the channel sees the credential's name and date. Its API list names `PATCH` and the new `PUT` fields, and says that a `PUT` without `expires_on` clears the date. Its transfer entry and the transfer dialog say that the date and the note move with the credential. Its upgrade notes hold the data model section's rolling-update and rollback paragraphs.
+- [x] **AC33** The create and edit dialogs have an optional date, "Warn me N days before" (14 by default, shown once a date is set) and a note. The date's hint says that some forges refuse the token from 00:00 UTC on that date. The note's hint says it is not encrypted and must hold no secret.
+- [x] **AC34** The replace dialog has the same fields. The date starts empty, with the previous one shown as text when there was one. The days and the note start with their current values and can be edited. The secret, username and settings are saved together.
+- [x] **AC47** The Settings page has a reminder time and a time zone, with the zone list of the digest form. Until a zone is saved, the form suggests the browser's and says that reminders use UTC. The date field's hint names the reminder's day and time.
+- [x] **AC35** The Credentials page shows the date and the note. It and the watch page show a badge, "Expires in N days", "Expires in 1 day", "Expires today" or "Expired", in the warning period and after the date. The badge uses `expires_in_days`, not the browser's clock.
+- [x] **AC15** The page of a watch whose last run failed and that has a credential, paused or not, shows "Check or replace its credential", a link that opens the replace dialog of that credential. Without a credential there is no such link.
+- [x] **AC16** `/settings/credentials?replace=<id>` opens the dialog. An unknown id shows the page without a dialog. Closing the dialog removes the parameter.
+- [x] **AC17** The dialog says how many watches use the credential, and that those not paused run at once. For `registry_basic` it has a username field holding the current username.
+- [x] **AC18** The Credentials page shows "N failing" next to the watch count when `failing_count` is above 0, and "N waiting to run" when `pending_count` is above 0. After a replacement it takes the counts from the response, so it never shows those from before. While any `pending_count` is above 0, it refreshes every 5 s without a reload. A failed refresh keeps the last counts and tries again.
+- [x] **AC19** The watch form's credential hint says a stored secret can be replaced without editing watches, and links to the Credentials page.
+- [x] **AC20** README explains the replacement: create the new token, replace the secret, wait until the page shows no watch waiting and none failing, resume and check paused watches, then revoke the old token. It says that this proves collection only: a token refused when re-enabling a workflow does not make its watch fail, so check the new token's permissions too. It says that after a wrong secret GitHub may refuse the right one for a few minutes: wait, then "Run all". The README's list of a key's edits that wait under a rate limit names a new credential. `go test ./pkg/server -run TestDocs` is green.
+- [x] **AC36** README describes the date, the days, the note, the digest line, the reminder and its time setting, and says that everyone reading the channel sees the credential's name and date. Its API list names `PATCH` and the new `PUT` fields, and says that a `PUT` without `expires_on` clears the date. Its transfer entry and the transfer dialog say that the date and the note move with the credential. Its upgrade notes hold the data model section's rolling-update and rollback paragraphs.
 
 ## Phases
 

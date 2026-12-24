@@ -29,12 +29,13 @@ type sink struct {
 	implicit bool
 	starttls bool
 
-	mu    sync.Mutex
-	auth  string
-	from  string
-	rcpts []string
-	data  string
-	tlsOn bool
+	mu      sync.Mutex
+	auth    string
+	from    string
+	rcpts   []string
+	data    string
+	tlsOn   bool
+	cutQuit bool // hangs up on QUIT
 }
 
 // testTLS borrows httptest's certificate (valid for 127.0.0.1) and a client config trusting it.
@@ -119,6 +120,10 @@ func (s *sink) serve(c net.Conn) {
 			s.data = string(b)
 			_ = tp.PrintfLine("250 queued")
 		case "QUIT":
+			if s.cutQuit {
+				s.mu.Unlock()
+				return
+			}
 			_ = tp.PrintfLine("221 bye")
 			s.mu.Unlock()
 			return
@@ -246,6 +251,23 @@ func TestBuildMail(t *testing.T) {
 		parts[0] != "text/plain; charset=utf-8\no/r: v1.2.3 publié ✓\r\n\r\n<b>notes</b>\r\n\r\nhttps://x.test/r?a=1&b=2\r\n" ||
 		parts[1] != `text/html; charset=utf-8`+"\n"+`<p><strong>o/r: v1.2.3 publié ✓</strong></p><p>&lt;b&gt;notes&lt;/b&gt;</p><p><a href="https://x.test/r?a=1&amp;b=2">Open upstream</a></p>` {
 		t.Fatalf("parts: %q", parts)
+	}
+}
+
+// 023-AC41: a message the server accepted is sent, even when it hangs up on QUIT: a retry would send it again.
+func TestMailerQuitCut(t *testing.T) {
+	s := newSink(t, nil, false, false)
+	s.mu.Lock()
+	s.cutQuit = true
+	s.mu.Unlock()
+	m := &Mailer{Addr: s.ln.Addr().String(), From: from, TLS: TLSNone}
+	if err := m.Send(context.Background(), []string{"a@x.test"}, mailMsg, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data == "" {
+		t.Fatal("no message")
 	}
 }
 

@@ -1943,6 +1943,10 @@
           "is_admin": {
             "description": "The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode",
             "type": "boolean"
+          },
+          "reminder": {
+            "$ref": "#/components/schemas/Reminder",
+            "description": "When the user gets their credential expiry reminders"
           }
         },
         "required": [
@@ -1952,7 +1956,8 @@
           "csrf_token",
           "dev_mode",
           "is_admin",
-          "acting_as"
+          "acting_as",
+          "reminder"
         ],
         "type": "object"
       },
@@ -2305,6 +2310,41 @@
           "keys",
           "name"
         ],
+        "type": "object"
+      },
+      "Reminder": {
+        "additionalProperties": false,
+        "properties": {
+          "time": {
+            "description": "Local time of day, HH:MM",
+            "type": "string"
+          },
+          "tz": {
+            "description": "IANA time zone; null until the user picks one, read as UTC",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "time",
+          "tz"
+        ],
+        "type": "object"
+      },
+      "ReminderStruct": {
+        "additionalProperties": false,
+        "properties": {
+          "time": {
+            "description": "Local time of day, HH:MM; absent keeps it",
+            "type": "string"
+          },
+          "tz": {
+            "description": "IANA time zone, e.g. Europe/Paris; absent keeps it",
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "RenamePushDeviceInputBody": {
@@ -2956,6 +2996,30 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "UpdateMeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reminder": {
+            "$ref": "#/components/schemas/ReminderStruct"
+          }
+        },
+        "required": [
+          "reminder"
+        ],
+        "type": "object"
+      },
+      "UpdateMeOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reminder": {
+            "$ref": "#/components/schemas/Reminder"
+          }
+        },
+        "required": [
+          "reminder"
+        ],
         "type": "object"
       },
       "UpdateRuleInputBody": {
@@ -4848,6 +4912,45 @@
           }
         },
         "summary": "The signed-in user and the session's CSRF token",
+        "tags": [
+          "auth"
+        ]
+      },
+      "patch": {
+        "operationId": "update-me",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateMeOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change when the signed-in user gets their credential expiry reminders",
         "tags": [
           "auth"
         ]

@@ -131,7 +131,9 @@ func (m *Mailer) Send(ctx context.Context, to []string, msg Message, now time.Ti
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("smtp: end of data: %w", err)
 	}
-	return c.Quit()
+	// The server took the message: a connection cut before its answer to QUIT must not send it again.
+	_ = c.Quit()
+	return nil
 }
 
 // BuildMail renders msg as a multipart/alternative (text + HTML) message with encoded headers.

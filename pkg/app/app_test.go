@@ -191,6 +191,46 @@ func TestRunWithUnreadableVAPIDKey(t *testing.T) {
 	}
 }
 
+// 023-AC37: the worker role runs the expiry reminder loop: a credential expiring tomorrow is taken on its first pass.
+func TestRunSendsReminders(t *testing.T) {
+	cfg := cfgFor(t, config.RoleWorker, testpg.NewDB(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `WITH u AS (INSERT INTO users (oidc_sub) VALUES ('u') RETURNING id),
+			c AS (INSERT INTO credentials (id, owner_id, name, kind, secret_ciphertext, secret_nonce, key_version, expires_on)
+				SELECT gen_random_uuid(), id, 'c', 'github_token', '\x00', '\x00', 1, (now() AT TIME ZONE 'UTC')::date + 1 FROM u RETURNING id, owner_id)
+		INSERT INTO watches (owner_id, name, kind, config, credential_id, paused) SELECT owner_id, 'w', 'github_repo', '{}', id, true FROM c`); err != nil {
+		t.Fatal(err)
+	}
+	// Due at once whatever the time of day: half of 365 days is long gone.
+	if _, err := pool.Exec(ctx, `UPDATE credentials SET expiry_warn_days = 365`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, zap.NewNop(), server.BuildInfo{}, fstest.MapFS{}) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for taken := false; !taken; time.Sleep(20 * time.Millisecond) {
+		if err := pool.QueryRow(ctx, `SELECT expiry_notice_at IS NOT NULL FROM credentials`).Scan(&taken); err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no reminder pass")
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunWorkerOnly(t *testing.T) {
 	cfg := cfgFor(t, config.RoleWorker, testpg.NewDB(t))
 	ctx, cancel := context.WithCancel(context.Background())

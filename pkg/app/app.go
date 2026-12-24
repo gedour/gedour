@@ -132,6 +132,7 @@ func Run(ctx context.Context, cfg config.Config, log *zap.Logger, build server.B
 		workers.Go(func() { w.Run(workerCtx) })
 		workers.Go(func() { router.Run(workerCtx) })
 		workers.Go(func() { deliverer.Run(workerCtx) })
+		workers.Go(func() { route.NewReminder(pool, log, box, sender, cfg.ShutdownTimeout).Run(workerCtx) })
 	}
 
 	select {

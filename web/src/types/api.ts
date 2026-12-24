@@ -19,6 +19,8 @@ export interface Me {
   is_admin: boolean;
   /** The admin who signed in, while the session acts as the user above (006-AC15); null otherwise. */
   acting_as: { id: string; email: string; display_name: string } | null;
+  /** When the user gets their expiry reminders; a null tz is read as UTC (023-AC45). */
+  reminder: { time: string; tz: string | null };
 }
 
 // audit.Item (GET /api/v1/audit)

@@ -281,8 +281,8 @@ from `goose_db_version`. They erase dates, days, notes and reminder settings.
 - "+N more" counts as a warning: it tells the user to look. Tracking names per channel would send several reminders
   when many credentials expire together.
 - A 401 on a Talk reminder does not pause the channel, as the pause is read from `deliveries`. That is one more failed
-  request an hour at most, against Nextcloud's limit of 10 in 30 minutes. A delivery may also start during a
-  reminder. Accepted.
+  request an hour for each credential at most, and one for all those that became due together, against Nextcloud's
+  limit of 10 in 30 minutes. A delivery may also start during a reminder. Accepted.
 
 ## Logged deviations
 
@@ -290,3 +290,7 @@ from `goose_db_version`. They erase dates, days, notes and reminder settings.
   `fitPush` cuts raw text by the escaped excess. Other names keep it.
 - [exotic] `PATCH` with `"expires_on": null` keeps the date, although the response writes null for none. The API document
   says that an empty string clears it, and the response shows the date kept.
+- [exotic] A `localtime` zone file, where the system has one, passes as a time zone and means the server's. The digest
+  schedule accepts it too.
+- [speculative] One pass sends 8 reminders at a time whatever the channel type, within 5 minutes. Behind a Telegram API that
+  hangs, the channels left wait for the try an hour later. To revisit past some twenty Telegram channels.

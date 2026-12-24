@@ -541,7 +541,8 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    patch?: never;
+    /** Change when the signed-in user gets their credential expiry reminders */
+    patch: operations["update-me"];
     trace?: never;
   };
   "/api/v1/open": {
@@ -1649,6 +1650,8 @@ export interface components {
       id: string;
       /** @description The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode */
       is_admin: boolean;
+      /** @description When the user gets their credential expiry reminders */
+      reminder: components["schemas"]["Reminder"];
     };
     OpenInputBody: {
       /** @description The fragment of the /r link, without its # */
@@ -1759,6 +1762,18 @@ export interface components {
       keys: components["schemas"]["KeysStruct"];
       name: string;
       user_agent?: string;
+    };
+    Reminder: {
+      /** @description Local time of day, HH:MM */
+      time: string;
+      /** @description IANA time zone; null until the user picks one, read as UTC */
+      tz: string | null;
+    };
+    ReminderStruct: {
+      /** @description Local time of day, HH:MM; absent keeps it */
+      time?: string;
+      /** @description IANA time zone, e.g. Europe/Paris; absent keeps it */
+      tz?: string;
     };
     RenamePushDeviceInputBody: {
       name: string;
@@ -1987,6 +2002,12 @@ export interface components {
       expiry_warn_days?: number;
       /** @description Free text, stored in clear: no secret here; empty clears it */
       note?: string;
+    };
+    UpdateMeInputBody: {
+      reminder: components["schemas"]["ReminderStruct"];
+    };
+    UpdateMeOutputBody: {
+      reminder: components["schemas"]["Reminder"];
     };
     UpdateRuleInputBody: {
       /** @description Replaces the list; [] keeps the inbox only */
@@ -3291,6 +3312,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["MeOutputBody"];
+        };
+      };
+      /** @description Error */
+      default: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["ErrorModel"];
+        };
+      };
+    };
+  };
+  "update-me": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["UpdateMeInputBody"];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["UpdateMeOutputBody"];
         };
       };
       /** @description Error */

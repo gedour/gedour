@@ -10,6 +10,7 @@ export const ME: Me = {
   dev_mode: false,
   is_admin: false,
   acting_as: null,
+  reminder: { time: "14:30", tz: null },
 };
 
 export const VERSION = {

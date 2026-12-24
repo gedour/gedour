@@ -312,17 +312,18 @@ func writeCSRFProblem(w http.ResponseWriter) {
 
 type meOutput struct {
 	Body struct {
-		ID          string `json:"id" format:"uuid"`
-		Email       string `json:"email"`
-		DisplayName string `json:"display_name"`
-		CSRFToken   string `json:"csrf_token" doc:"Send back in the X-CSRF-Token header on every non-GET request"`
-		DevMode     bool   `json:"dev_mode" doc:"Single-user mode: there is no real sign-out"`
-		IsAdmin     bool   `json:"is_admin" doc:"The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode"`
-		ActingAs    *Admin `json:"acting_as" doc:"The admin who signed in, while this session acts as the user above; null otherwise"`
+		ID          string   `json:"id" format:"uuid"`
+		Email       string   `json:"email"`
+		DisplayName string   `json:"display_name"`
+		CSRFToken   string   `json:"csrf_token" doc:"Send back in the X-CSRF-Token header on every non-GET request"`
+		DevMode     bool     `json:"dev_mode" doc:"Single-user mode: there is no real sign-out"`
+		IsAdmin     bool     `json:"is_admin" doc:"The user held the admin role (GEDOUR_OIDC_ADMIN_ROLE) at sign-in; always true in dev mode"`
+		ActingAs    *Admin   `json:"acting_as" doc:"The admin who signed in, while this session acts as the user above; null otherwise"`
+		Reminder    Reminder `json:"reminder" doc:"When the user gets their credential expiry reminders"`
 	}
 }
 
-// Register mounts /auth/login, /auth/callback, /auth/logout on mux and GET /api/v1/me on api.
+// Register mounts /auth/login, /auth/callback, /auth/logout on mux and GET and PATCH /api/v1/me on api.
 func (s *Service) Register(api huma.API, mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/login", s.handleLogin)
 	mux.HandleFunc("GET /auth/callback", s.handleCallback)
@@ -344,8 +345,15 @@ func (s *Service) Register(api huma.API, mux *http.ServeMux) {
 		if a := sess.admin; a != nil {
 			out.Body.ActingAs = &Admin{ID: a.ID, Email: a.Email, DisplayName: a.DisplayName}
 		}
+		if out.Body.Reminder, err = readReminder(ctx, s.pool, sess.ID, ""); err != nil {
+			return nil, s.apiFail("get-me", err)
+		}
 		return out, nil
 	})
+	huma.Register(api, huma.Operation{
+		OperationID: "update-me", Method: http.MethodPatch, Path: "/api/v1/me",
+		Summary: "Change when the signed-in user gets their credential expiry reminders", Tags: []string{"auth"},
+	}, s.updateMe)
 	s.registerAdmin(api)
 	s.registerAPIKeys(api)
 }

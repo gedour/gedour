@@ -1,8 +1,11 @@
 package route
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -35,8 +38,7 @@ func expiringOf(ctx context.Context, pool *pgxpool.Pool, owner string) ([]expiri
 	defer cancel()
 	rows, err := pool.Query(ctx, `SELECT c.id::text, c.owner_id::text, c.secret_nonce, c.name, to_char(c.expires_on, 'YYYY-MM-DD'), c.expires_on - `+watch.UTCToday+` AS days
 		FROM credentials c WHERE c.owner_id = $1 AND c.expires_on - `+watch.UTCToday+` <= c.expiry_warn_days
-			AND EXISTS (SELECT 1 FROM watches w WHERE w.credential_id = c.id)
-		ORDER BY c.expires_on < `+watch.UTCToday+`, abs(c.expires_on - `+watch.UTCToday+`), lower(c.name), c.id`, owner)
+			AND EXISTS (SELECT 1 FROM watches w WHERE w.credential_id = c.id)`, owner)
 	if err != nil {
 		return nil, fmt.Errorf("expiring credentials: %w", err)
 	}
@@ -48,7 +50,20 @@ func expiringOf(ctx context.Context, pool *pgxpool.Pool, owner string) ([]expiri
 	if err != nil {
 		return nil, fmt.Errorf("expiring credentials: %w", err)
 	}
+	slices.SortFunc(xs, comparePressing)
 	return xs, nil
+}
+
+// comparePressing is expiringOf's order.
+func comparePressing(a, b expiring) int {
+	past := func(x expiring) int {
+		if x.Days < 0 {
+			return 1
+		}
+		return 0
+	}
+	return cmp.Or(cmp.Compare(past(a), past(b)), cmp.Compare(max(a.Days, -a.Days), max(b.Days, -b.Days)),
+		cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.id, b.id))
 }
 
 // recordWarned marks xs as announced by an accepted message. One whose secret, date or owner changed since it was

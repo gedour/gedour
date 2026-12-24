@@ -27,46 +27,6 @@ type Digest struct {
 	upstream func(Delivery, string) string
 }
 
-// Expiry is a credential close to its expiry date, or past it.
-type Expiry struct {
-	Name string
-	// Date is YYYY-MM-DD; Days counts from today to it, in UTC.
-	Date string
-	Days int
-}
-
-const (
-	maxExpiryLines = 3
-	maxExpiryName  = 60
-)
-
-func (x Expiry) line() string {
-	name := []rune(oneLine(x.Name))
-	if len(name) > maxExpiryName {
-		name = append(name[:maxExpiryName-1], '…')
-	}
-	when := "expires in " + plural(x.Days, "day") + " (" + x.Date + ")"
-	switch {
-	case x.Days < 0:
-		when = "expired on " + x.Date
-	case x.Days == 0:
-		when = "expires today (" + x.Date + ")"
-	}
-	return "Credential " + string(name) + " " + when
-}
-
-// expiryLines are the first limit credentials, one line each, then how many more there are.
-func expiryLines(xs []Expiry, limit int) []string {
-	var out []string
-	for _, x := range xs[:min(limit, len(xs))] {
-		out = append(out, x.line())
-	}
-	if n := len(xs) - limit; n > 0 {
-		out = append(out, "+"+plural(n, "more credential")+" expiring")
-	}
-	return out
-}
-
 type digestGroup struct {
 	watch string
 	msgs  []Message

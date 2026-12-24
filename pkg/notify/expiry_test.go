@@ -1,8 +1,10 @@
 package notify
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -105,6 +107,72 @@ func TestPushDigestExpiry(t *testing.T) {
 	} {
 		if got := body(expiryDigest(2, expiries(n)...)); got != want {
 			t.Errorf("%d: %q", n, got)
+		}
+	}
+}
+
+// 023-AC44: a reminder has its own title, the lines, no event, and the credentials page where a digest links the inbox.
+func TestSendExpiry(t *testing.T) {
+	xs := expiries(5)
+	lines := []string{"Credential c0 expires in 1 day (2027-01-05)", "Credential c1 expires in 2 days (2027-01-05)", "Credential c2 expires in 3 days (2027-01-05)", "+2 more credentials expiring"}
+	const page = "https://gedour.test/settings/credentials"
+	mail := newSink(t, nil, false, false)
+	tg, tgGot := receiver(t, http.StatusOK)
+	talk, talkGot := receiver(t, http.StatusCreated)
+	text := func(got *received, field string) string {
+		got.mu.Lock()
+		defer got.mu.Unlock()
+		var m map[string]any
+		if err := json.Unmarshal(got.body, &m); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := m[field].(string)
+		return s
+	}
+	for _, public := range []string{"https://gedour.test/", ""} {
+		for _, link := range []bool{true, false} {
+			s := newSender(t, "127.0.0.0/8")
+			s.PublicURL, s.TelegramURL = public, tg.URL
+			s.Mailer = &Mailer{Addr: mail.ln.Addr().String(), From: from, TLS: TLSNone}
+			linked := public != "" && link
+			want := func(title, anchor string) string {
+				out := title + "\n" + strings.Join(lines, "\n")
+				if linked {
+					out += "\n\n" + anchor
+				}
+				return out
+			}
+			if err := s.SendExpiry(context.Background(), Channel{Type: TypeTelegram, Secret: "1:x", Config: fmt.Appendf(nil, `{"chat_id":"1","gedour_link":%t}`, link)}, xs); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := text(tgGot, "text"), want("<b>Credential expiry</b>", `<a href="`+page+`">Open the credentials</a>`); got != want {
+				t.Errorf("telegram %q %t: %q", public, link, got)
+			}
+			if err := s.SendExpiry(context.Background(), Channel{Type: TypeNextcloudTalk, Secret: "s", Config: fmt.Appendf(nil, `{"url":%q,"conversation":"r","gedour_link":%t}`, talk.URL, link)}, xs); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := text(talkGot, "message"), want("**Credential expiry**", "[Open the credentials]("+page+")"); got != strings.Replace(want, lines[3], talkEscaper.Replace(lines[3]), 1) {
+				t.Errorf("talk %q %t: %q", public, link, got)
+			}
+		}
+		if err := func() error {
+			s := newSender(t)
+			s.PublicURL, s.Mailer = public, &Mailer{Addr: mail.ln.Addr().String(), From: from, TLS: TLSNone}
+			return s.SendExpiry(context.Background(), Channel{Type: TypeEmail, Config: []byte(`{"to":["a@x.test"]}`)}, xs)
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		mail.mu.Lock()
+		data := mail.data
+		mail.data = ""
+		mail.mu.Unlock()
+		if !strings.Contains(data, "Subject: gedour: Credential expiry") || !strings.Contains(data, "Credential c2 expires in 3 days") || strings.Contains(data, page) != (public != "") {
+			t.Errorf("mail %q: %s", public, data)
+		}
+	}
+	for _, typ := range []string{TypeWebhook, TypeScript, TypeWebPush} {
+		if err := newSender(t).SendExpiry(context.Background(), Channel{Type: typ}, xs); err == nil {
+			t.Errorf("%s: want an error", typ)
 		}
 	}
 }

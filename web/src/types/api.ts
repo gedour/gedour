@@ -63,6 +63,7 @@ export type UpdateWatchBody = Schemas["UpdateWatchInputBody"];
 export type Credential = Schemas["Credential"];
 export type CredentialKind = Credential["kind"];
 export type CreateCredentialBody = Schemas["CreateCredentialInputBody"];
+export type ReplaceSecretBody = Schemas["RotateSecretInputBody"];
 export type ApiKey = Schemas["APIKey"];
 export type ApiKeyCreated = Schemas["APIKeyCreated"];
 export type ApiKeyScope = ApiKey["scope"];

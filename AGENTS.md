@@ -28,7 +28,8 @@
 - Parallel `make e2e`: one worktree per run, each with its own `E2E_PROJECT` (compose project, default `gedour-e2e`) and all these ports.
 - The fake upstream also serves Telegram (`/tg/bot<token>/sendMessage`) and webhook receivers
   (`POST /_hooks/<name>`, `fail*` answers 500); `GET /_received` lists what they got. Its Talk endpoint checks
-  the signature against `testupstream.TalkSecret`; tokens `force404*`/`force429*` force that status.
+  the signature against `testupstream.TalkSecret`; tokens `force404*`/`force429*` force that status. A GitHub
+  token `force401*` gets a 401 on every route.
 - The fixture set is global: only `activity.spec.ts` (serial) and `seed.setup.ts` switch it. The `seed` project
   runs before the parallel specs and leaves 3 events in bob's inbox, 2 of them high (005). The a11y, 375 px,
   keyboard, priority, push, api-keys, mcp, rule-live-test and inbox-watch-filter specs run as bob (channels and watches in part).

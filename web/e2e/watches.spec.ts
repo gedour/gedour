@@ -264,6 +264,46 @@ test("credentials never return their secret", async ({ page }) => {
   for (const b of all) expect(b).not.toContain(secret);
 });
 
+// 023-AC1, 023-AC15, 023-AC16, 023-AC18: from a watch the forge refuses, through the replacement, to a watch that is OK.
+test("a refused credential is replaced without editing its watch", async ({ page }) => {
+  const t = tag();
+  await page.goto("/settings/credentials");
+  await page.getByRole("button", { name: "Add credential" }).click();
+  const add = page.getByRole("dialog", { name: "Add a credential" });
+  await add.getByLabel("Name").fill(`Expired ${t}`);
+  await add.getByLabel("Token").fill(`force401-${t}-old`);
+  await add.getByRole("button", { name: "Save credential" }).click();
+  await expect(page.getByRole("row").filter({ hasText: `Expired ${t}` })).toBeVisible();
+
+  await page.goto("/watches/new");
+  await page.getByLabel("Paste a URL").fill("https://github.com/golang/go");
+  await page.getByLabel("API URL (optional)").fill(UPSTREAM);
+  await page.getByLabel("Name").fill(`Refused ${t}`);
+  await page.getByLabel("Credential (optional)").selectOption({ label: `Expired ${t} (••••-old)` });
+  await page.getByRole("button", { name: "Create watch" }).click();
+  await expect(page.getByRole("region", { name: "Configuration" })).toContainText(`Expired ${t}`);
+  const status = page.getByRole("region", { name: "Status" });
+  await expect(async () => {
+    await page.reload();
+    await expect(status).toContainText("Bad credentials", { timeout: 1_000 });
+  }).toPass();
+  const url = page.url();
+
+  await status.getByRole("link", { name: "Check or replace its credential" }).click();
+  const dialog = page.getByRole("dialog", { name: `Replace the secret of Expired ${t}` });
+  await expect(dialog).toContainText("Used by 1 watch.");
+  await dialog.getByLabel("New token").fill(`ghp_e2e${t}valid`);
+  await dialog.getByRole("button", { name: "Replace secret" }).click();
+  await expect(dialog).toBeHidden();
+  // No reload: the page follows the rerun by itself.
+  const row = page.getByRole("row").filter({ hasText: `Expired ${t}` });
+  await expect(row).toContainText("1 watch");
+  await expect(row).not.toContainText(/failing|waiting/, { timeout: 15_000 });
+
+  await page.goto(url);
+  await expect(status).toContainText("OK");
+});
+
 // 001-AC22: the actor filter lists who acted and narrows the view with the target type.
 test("audit filters by actor and target type", async ({ page }) => {
   const t = tag();

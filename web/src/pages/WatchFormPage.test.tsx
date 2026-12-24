@@ -502,4 +502,15 @@ describe("WatchFormPage default schedule", () => {
     expect(kindCard("GitLab merge request")).toBeChecked();
     expect(screen.getByLabelText("Schedule", { exact: true })).toHaveValue("15m");
   });
+
+  // 023-AC19: replacing a secret needs no watch edit, and the form says where.
+  it("points to the credentials page for a replacement", async () => {
+    mockApi({ "/api/v1/credentials": { items: [] } });
+    renderApp("/watches/new");
+    const link = await screen.findByRole("link", { name: "Add a credential" });
+    expect(link).toHaveAttribute("href", "/settings/credentials");
+    expect(link.parentElement).toHaveTextContent(
+      "Add a credential, or replace the secret of one there: its watches need no edit.",
+    );
+  });
 });

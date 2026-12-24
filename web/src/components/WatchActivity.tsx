@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { ExternalLink, Play, Search } from "lucide-react";
 import { Tabs } from "radix-ui";
 import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router";
 
 import { getWatch, listWatchEvents, listWatchStates, runWatch } from "@/api/client";
 import { ErrorState } from "@/components/ErrorState";
@@ -122,6 +123,14 @@ export function StatusCard({ watch }: { watch: Watch }) {
                   {watch.last_error}
                 </pre>
               </details>
+              {watch.last_status === "error" && watch.credential_id && (
+                <Link
+                  to={`/settings/credentials?replace=${encodeURIComponent(watch.credential_id)}`}
+                  className="mt-2 inline-block font-medium text-ink underline underline-offset-2"
+                >
+                  Check or replace its credential
+                </Link>
+              )}
             </dd>
           </>
         )}

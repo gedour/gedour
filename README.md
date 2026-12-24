@@ -261,7 +261,7 @@ A `manage` key has two refusals, because a config decides where gedour sends req
 - **A credential only goes where it already goes**: on `create_watch` and `update_watch`, a credential, attached, swapped, or kept through a change of target, must reach a target (scheme, host and path) another of your watches sends it to. One no watch holds may also go to its kind's default host. A first use elsewhere starts in the UI, or an injected prompt could send your token to a host of its choosing. An empty `credential_id` on `update_watch` detaches it.
 - **Known hosts only**: `api_url`, `base_url` and `registry` must name, with no path, the kind's default (GitHub kinds `api.github.com`, GitLab kinds `gitlab.com`, `oci_tags` `docker.io` or `ghcr.io`), or the host and path of a watch you own. A default on another kind is refused, even if a watch of yours saved it. A new host or path starts in the UI, so a URL cannot carry data to an attacker's server, nor through a known host's redirect. Targets compare exactly, after folding ASCII host case, a trailing dot, a default port and a trailing `/`. `?` and `#` are refused for everyone. A non-ASCII host compares as it was saved: its punycode form is another host, and a homoglyph of a known host is refused.
 
-While the upstream's rate limit holds a watch, a key's `update_watch` leaves its next run where it is: a new schedule, an unpause or a new config take effect, the run waits. A session's edit still runs it at once.
+While the upstream's rate limit holds a watch, a key's `update_watch` leaves its next run where it is: a new schedule, an unpause, a new credential or a new config take effect, the run waits. A session's edit still runs it at once.
 
 A host a watch targets may still answer a redirect to a host you never named. The worker follows up to 5, over HTTPS or to an allowed `http` host, through the same address checks, and drops `Authorization`, `Private-Token` and `Referer` when leaving the original host. A registry's token challenge names its token host the same way, and gets a key's watch's credential only on a registry the credential rule above allows.
 
@@ -430,6 +430,23 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   `gedour_events_total{kind,type}`, `gedour_watches_due` (due watches left unclaimed at the end of the watch loop's last pass: no free slot, or row locked by another transaction),
   `gedour_worker_wakeups_total{loop,reason}` (`loop`: `watches`, `router`, `deliveries`; `reason`: `deadline`,
   `notify` (a database notification or a freed slot), `poll`, `retry`).
+
+### Replacing a credential
+
+When a token expires, or the forge starts refusing it, replace its secret in place: the watches using it need no edit
+and keep their history.
+
+1. Create the new token on the forge. Leave the old one valid for now, if it still is.
+2. Settings > Credentials > Replace secret, or "Check or replace its credential" on a failing watch. A registry login
+   can change its username there too.
+3. Every unpaused watch using the credential runs at once, even one held by a rate limit. Wait until the page shows none
+   waiting to run and none failing. Paused watches are not checked: resume them to be sure.
+4. Revoke the old token.
+
+This proves that gedour can read with the new token, not that it has every permission the old one had. A
+`github_schedules` watch whose token may not re-enable a workflow does not fail, for one: compare the permissions.
+
+After a wrong secret, GitHub may refuse the right one too for a few minutes: wait, then "Run all" on the Watches page.
 
 ## Routing and channels
 
@@ -894,8 +911,10 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   watch the caller owns and answers `{scheduled}`.
 - Watches are private to their owner: another user's watch answers 404 on every watch route, as an unknown one does.
 - `/api/v1/credentials` (`GET`, `POST`), `/api/v1/credentials/{id}` (`GET`, `DELETE`, 409 while a watch uses
-  it), `PUT /api/v1/credentials/{id}/secret`. Secrets are write-only; responses carry `last4` (empty for
-  secrets under 16 characters). Credentials are private to their owner.
+  it), `PUT /api/v1/credentials/{id}/secret` (`{secret, username}`, the username for a registry login only; absent, it
+  stays), which also makes the credential's unpaused watches due. Secrets are write-only; responses carry `last4`
+  (empty for secrets under 16 characters), `used_by_count`, and over the unpaused watches `failing_count` (last run
+  failed) and `pending_count` (due, running or held by a rate limit). Credentials are private to their owner.
 
 - `/api/v1/api-keys` (`GET`, `POST {name, scope, duration}`, 409 at 10 active keys or while acting as a user),
   `DELETE /api/v1/api-keys/{id}` (204, again on a revoked key; 404 for another user's). Only the `POST` answer holds the key.

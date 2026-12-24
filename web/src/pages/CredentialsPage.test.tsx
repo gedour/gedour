@@ -1,6 +1,6 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { mockApi } from "@/test/api";
 import { renderApp } from "@/test/render";
@@ -10,6 +10,8 @@ import type { Credential } from "@/types/api";
 const SECRET = "ghp_supersecretvalue1234";
 
 describe("CredentialsPage", () => {
+  afterEach(() => void vi.useRealTimers());
+
   it("is reachable from settings", async () => {
     mockApi({ "/api/v1/credentials": { items: [] } });
     renderApp("/settings");
@@ -154,7 +156,7 @@ describe("CredentialsPage", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(message);
   });
 
-  it("rotates a secret", async () => {
+  it("replaces a secret", async () => {
     const fn = mockApi({
       "/api/v1/credentials": { items: [credential()] },
       "/api/v1/credentials/c1/secret": (_: URL, init?: RequestInit) => {
@@ -165,17 +167,182 @@ describe("CredentialsPage", () => {
       },
     });
     renderApp("/settings/credentials");
-    await userEvent.click(await screen.findByRole("button", { name: "Rotate secret" }));
-    const dialog = screen.getByRole("dialog", { name: "Rotate GitHub bot" });
-    await userEvent.type(within(dialog).getByLabelText("New secret"), "short");
+    await userEvent.click(await screen.findByRole("button", { name: "Replace secret" }));
+    const dialog = screen.getByRole("dialog", { name: "Replace the secret of GitHub bot" });
+    await userEvent.type(within(dialog).getByLabelText("New token"), "short");
     await userEvent.click(within(dialog).getByRole("button", { name: "Replace secret" }));
     expect(await within(dialog).findByText("too short")).toBeInTheDocument();
-    await userEvent.type(within(dialog).getByLabelText("New secret"), "-but-now-long");
+    await userEvent.type(within(dialog).getByLabelText("New token"), "-but-now-long");
     await userEvent.click(within(dialog).getByRole("button", { name: "Replace secret" }));
-    expect(await screen.findByText("Rotated the secret of GitHub bot")).toBeInTheDocument();
+    expect(await screen.findByText("Replaced the secret of GitHub bot")).toBeInTheDocument();
     expect(lastCall(fn, "/api/v1/credentials/c1/secret", "PUT")?.body).toEqual({
       secret: "short-but-now-long",
     });
+  });
+
+  // 023-AC17: the dialog says what will run, and a registry login may change its username with its password.
+  it("replaces a registry login with its username", async () => {
+    const reg = credential({
+      name: "Registry",
+      kind: "registry_basic",
+      username: "robot",
+      used_by_count: 3,
+    });
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [reg] },
+      "/api/v1/credentials/c1/secret": (_: URL, init?: RequestInit) =>
+        (JSON.parse(String(init?.body)) as { username: string }).username === ""
+          ? problem(400, "invalid credential", [
+              { location: "body.username", message: "required for registry_basic" },
+            ])
+          : Response.json({ ...reg, username: "robot2" }),
+    });
+    renderApp("/settings/credentials");
+    await userEvent.click(await screen.findByRole("button", { name: "Replace secret" }));
+    const dialog = screen.getByRole("dialog", { name: "Replace the secret of Registry" });
+    expect(dialog).toHaveTextContent("Used by 3 watches. Those not paused run at once");
+    const username = within(dialog).getByLabelText("Username");
+    expect(username).toHaveValue("robot");
+    await userEvent.clear(username);
+    await userEvent.type(within(dialog).getByLabelText("New password"), SECRET);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Replace secret" }));
+    expect(await within(dialog).findByText("required for registry_basic")).toBeInTheDocument();
+    await userEvent.type(username, "robot2");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Replace secret" }));
+    expect(await screen.findByText("robot2")).toBeInTheDocument();
+    expect(lastCall(fn, "/api/v1/credentials/c1/secret", "PUT")?.body).toEqual({
+      secret: SECRET,
+      username: "robot2",
+    });
+  });
+
+  // 023-AC16: the dialog lives in the URL; closing it forgets the secret and the parameter.
+  it("opens the replacement from a link", async () => {
+    mockApi({ "/api/v1/credentials": { items: [credential()] } });
+    const { router } = renderApp("/settings/credentials?replace=c1");
+    const dialog = await screen.findByRole("dialog", { name: "Replace the secret of GitHub bot" });
+    await userEvent.type(within(dialog).getByLabelText("New token"), SECRET);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(router.state.location.search).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Replace secret" }));
+    expect(router.state.location.search).toBe("?replace=c1");
+    expect(screen.getByLabelText("New token")).toHaveValue("");
+  });
+
+  // 023-AC16: an id that is not one of the user's credentials shows the page alone.
+  it("ignores an unknown id in the link", async () => {
+    mockApi({ "/api/v1/credentials": { items: [credential()] } });
+    renderApp("/settings/credentials?replace=nope");
+    expect(await screen.findByText("GitHub bot")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  // 023-AC18: the counts come from the replacement's answer, then refresh every 5 s until every watch ran; a failed
+  // refresh keeps the last ones and tries again.
+  it("follows the watches after a replacement", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const using = (failing: number, waiting: number) =>
+      credential({ used_by_count: 4, failing_count: failing, pending_count: waiting });
+    const answers = [
+      () => Response.json({ items: [using(0, 0)] }),
+      () => new Response("", { status: 400 }),
+      () => Response.json({ items: [using(2, 1)] }),
+      () => Response.json({ items: [using(1, 0)] }),
+    ];
+    let lists = 0;
+    mockApi({
+      "/api/v1/credentials": () => answers[Math.min(lists++, answers.length - 1)]?.(),
+      "/api/v1/credentials/c1/secret": () => Response.json(using(0, 4)),
+    });
+    renderApp("/settings/credentials");
+    const row = (await screen.findByText("GitHub bot")).closest("tr");
+    expect(row).toHaveTextContent("4 watches");
+    expect(row).not.toHaveTextContent(/failing|waiting/);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lists).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "Replace secret" }));
+    await user.type(screen.getByLabelText("New token"), SECRET);
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Replace secret" }),
+    );
+    await waitFor(() => expect(row).toHaveTextContent("4 waiting to run"));
+    expect(lists).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(lists).toBe(2);
+    expect(row).toHaveTextContent("4 waiting to run");
+    await vi.advanceTimersByTimeAsync(5_100);
+    await waitFor(() => expect(row).toHaveTextContent("2 failing1 waiting to run"));
+    await vi.advanceTimersByTimeAsync(5_100);
+    await waitFor(() => expect(row).toHaveTextContent("1 failing"));
+    expect(row).not.toHaveTextContent("waiting");
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(lists).toBe(4);
+  });
+
+  // 023-AC18: a list asked for before the replacement and answered after it must not bring its counts back.
+  it("drops a refresh older than the replacement", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const waiting = (n: number) => credential({ used_by_count: 4, pending_count: n });
+    let answerOld: (r: Response) => void = () => undefined;
+    let lists = 0;
+    mockApi({
+      "/api/v1/credentials": () => {
+        lists++;
+        if (lists === 1) return Response.json({ items: [waiting(1)] });
+        return new Promise<Response>((resolve) => (answerOld = resolve));
+      },
+      "/api/v1/credentials/c1/secret": () => Response.json(waiting(4)),
+    });
+    renderApp("/settings/credentials?replace=c1");
+    await user.type(await screen.findByLabelText("New token"), SECRET);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(lists).toBe(2);
+    const old = answerOld;
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Replace secret" }),
+    );
+    expect(await screen.findByText("4 waiting to run")).toBeInTheDocument();
+    old(Response.json({ items: [waiting(0)] }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(screen.getByText("4 waiting to run")).toBeInTheDocument();
+  });
+
+  // An answer that comes once the user moved on updates the list, and touches neither another dialog nor another page.
+  it("leaves the next dialog and page alone when the answer is late", async () => {
+    let answer: (r: Response) => void = () => undefined;
+    mockApi({
+      "/api/v1/credentials": { items: [credential(), credential({ id: "c2", name: "Other" })] },
+      "/api/v1/credentials/c1/secret": () => new Promise<Response>((resolve) => (answer = resolve)),
+      "/api/v1/watches": { items: [] },
+    });
+    const { router } = renderApp("/settings/credentials?replace=c1");
+    const submit = async () => {
+      await userEvent.type(await screen.findByLabelText("New token"), SECRET);
+      await userEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Replace secret" }),
+      );
+    };
+    await submit();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await act(() => router.navigate("/settings/credentials?replace=c2"));
+    await userEvent.type(await screen.findByLabelText("New token"), "typed");
+    answer(Response.json(credential({ last4: "9999" })));
+    expect(await screen.findByText("Replaced the secret of GitHub bot")).toBeInTheDocument();
+    expect(screen.getByLabelText("New token")).toHaveValue("typed");
+
+    await act(() => router.navigate("/settings/credentials?replace=c1"));
+    await submit();
+    await act(() => router.navigate("/watches?status=error"));
+    answer(Response.json(credential({ last4: "8888" })));
+    await waitFor(() =>
+      expect(screen.getAllByText("Replaced the secret of GitHub bot")).toHaveLength(2),
+    );
+    expect(router.state.location.search).toBe("?status=error");
   });
 
   // 001-AC6: deleting a credential in use is refused and the UI names the watches.

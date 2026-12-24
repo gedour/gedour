@@ -39,6 +39,7 @@ import type {
   ProblemDetail,
   PushDevice,
   RegisterPushDeviceBody,
+  ReplaceSecretBody,
   RuleTestItem,
   StateSnapshot,
   TransferResult,
@@ -276,8 +277,8 @@ export async function listCredentials(kind?: CredentialKind): Promise<Credential
 }
 export const createCredential = (body: CreateCredentialBody) =>
   sendJSON<Credential>("POST", "/api/v1/credentials", body);
-export const rotateCredentialSecret = (id: string, secret: string) =>
-  sendJSON<Credential>("PUT", `${credentialPath(id)}/secret`, { secret });
+export const replaceCredentialSecret = (id: string, body: ReplaceSecretBody) =>
+  sendJSON<Credential>("PUT", `${credentialPath(id)}/secret`, body);
 export const deleteCredential = (id: string) => sendJSON<undefined>("DELETE", credentialPath(id));
 
 export function listInbox(

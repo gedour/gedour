@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -428,5 +429,28 @@ func TestCredentialChangeRunsWatch(t *testing.T) {
 		if code != http.StatusOK || m.due(t, w) != tt.due {
 			t.Errorf("%s: %d, due %v, want %v", tt.name, code, m.due(t, w), tt.due)
 		}
+	}
+}
+
+// 023-AC20: README walks through a replacement and warns about what it does not prove.
+func TestDocsDescribeReplacement(t *testing.T) {
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(raw), "\n### Replacing a credential\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	text := strings.Join(strings.Fields(section), " ")
+	if !found {
+		t.Fatal("README.md has no section on replacing a credential")
+	}
+	for _, want := range []string{"Create the new token", "Replace secret", "none waiting to run and none failing", "Paused watches are not checked",
+		"Revoke the old token", "not that it has every permission", "GitHub may refuse the right one too for a few minutes", `"Run all"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("README.md, replacing a credential: no %q", want)
+		}
+	}
+	if !strings.Contains(string(raw), "a new schedule, an unpause, a new credential or a new config take effect, the run waits") {
+		t.Error("README.md does not say that a key's new credential waits under a rate limit")
 	}
 }

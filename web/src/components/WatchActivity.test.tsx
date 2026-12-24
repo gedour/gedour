@@ -63,6 +63,26 @@ describe("StatusCard", () => {
     expect(screen.getByText("No changes yet")).toBeInTheDocument();
   });
 
+  // 023-AC15: a failed run points to its credential's replacement, paused or not.
+  it.each([
+    ["failing", { last_status: "error", credential_id: "c 1" }, true],
+    ["failing and paused", { last_status: "error", credential_id: "c 1", paused: true }, true],
+    ["failing without a credential", { last_status: "error", credential_id: null }, false],
+    ["rate limited", { last_status: "rate_limited", credential_id: "c 1" }, false],
+  ] as const)("links a %s watch to its credential: %s", async (_name, over, linked) => {
+    mockApi(
+      routes(watch({ ...over, last_error: "HTTP 401: Bad credentials" }), {
+        "/api/v1/credentials": { items: [] },
+      }),
+    );
+    renderApp("/watches/w1");
+    const card = await screen.findByRole("region", { name: "Status" });
+    expect(card).toHaveTextContent("HTTP 401: Bad credentials");
+    const link = within(card).queryByRole("link", { name: "Check or replace its credential" });
+    if (linked) expect(link).toHaveAttribute("href", "/settings/credentials?replace=c%201");
+    else expect(link).toBeNull();
+  });
+
   it("labels a rate-limit message and a paused watch", async () => {
     mockApi(
       routes(

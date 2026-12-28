@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { summarizeEvent } from "@/lib/events";
+import { foldableItemKey, summarizeEvent, summarizeFoldedItem } from "@/lib/events";
 import type { WatchEvent } from "@/types/api";
 
 const ev = (type: string, payload: Record<string, unknown>): WatchEvent => ({
@@ -513,5 +513,170 @@ describe("summarizeEvent", () => {
       summarizeEvent(ev("release.published", { tag: "v1", url: "javascript:alert(1)" })).url,
     ).toBeUndefined();
     expect(summarizeEvent(ev("tag.created", { tag: "1" })).url).toBeUndefined();
+  });
+});
+
+describe("foldableItemKey", () => {
+  // 024-AC20: numbered pr/mr/issue/discussion events produce deterministic DOM-safe keys; others stay null.
+  it("extracts keys for pr, mr, issue and discussion events", () => {
+    expect(foldableItemKey("w1", ev("pr.opened", { number: 42 }))).toEqual({
+      kind: "pr",
+      number: 42,
+      key: "w1-pr-42",
+    });
+    expect(foldableItemKey("w1", ev("mr.state_changed", { iid: 12 }))).toEqual({
+      kind: "mr",
+      number: 12,
+      key: "w1-mr-12",
+    });
+    expect(foldableItemKey("w2", ev("issue.commented", { number: 7 }))).toEqual({
+      kind: "issue",
+      number: 7,
+      key: "w2-issue-7",
+    });
+    expect(foldableItemKey("w2", ev("discussion.answer_changed", { number: 3 }))).toEqual({
+      kind: "discussion",
+      number: 3,
+      key: "w2-discussion-3",
+    });
+  });
+
+  it("rejects non-numbered events and invalid numbers", () => {
+    for (const e of [
+      ev("release.published", { tag: "v1.0.0", number: 1 }),
+      ev("advisory.published", { ghsa_id: "GHSA-1", number: 1 }),
+      ev("tag.created", { tag: "18.1" }),
+      ev("schedule.stale", { path: "nightly.yml" }),
+      ev("gedour.test", { message: "hi" }),
+      ev("pr", { number: 1 }),
+      ev("pr.", { number: 1 }),
+      ev("pr.opened", {}),
+      ev("pr.opened", { number: 0 }),
+      ev("pr.opened", { number: -5 }),
+      ev("pr.opened", { number: 1.5 }),
+      ev("pr.opened", { number: "42" }),
+      ev("pr.opened", { number: Number.MAX_SAFE_INTEGER + 1 }),
+      ev("mr.opened", { number: 12 }),
+      ev("mr.opened", { iid: 0 }),
+    ]) {
+      expect(foldableItemKey("w1", e)).toBeNull();
+    }
+  });
+});
+
+describe("summarizeFoldedItem", () => {
+  const wrap = (...events: WatchEvent[]) => events.map((event) => ({ event }));
+
+  // 024-AC20: parity with pkg/notify/message.go summarizeFolded (input is newest first).
+  it("handles empty, single-item and non-foldable fallbacks", () => {
+    expect(summarizeFoldedItem([])).toBe("");
+    expect(summarizeFoldedItem(wrap(ev("pr.opened", { ...pr, author: "alice" })))).toBe(
+      "PR #12 opened by alice",
+    );
+    expect(
+      summarizeFoldedItem(
+        wrap(ev("release.published", { tag: "v2" }), ev("release.published", { tag: "v1" })),
+      ),
+    ).toBe("v2 published");
+  });
+
+  it("condenses PR lifecycle in chronological order of each facet's latest occurrence", () => {
+    // Newest first: merged -> CI passing -> commented by bob -> CI failing -> opened by alice.
+    const items = wrap(
+      ev("pr.state_changed", { ...pr, number: 42, from: "open", to: "merged" }),
+      ev("pr.ci_changed", { ...pr, number: 42, from: "failure", to: "success" }),
+      ev("pr.commented", { ...pr, number: 42, author: "bob" }),
+      ev("pr.ci_changed", { ...pr, number: 42, from: "pending", to: "failure" }),
+      ev("pr.opened", { ...pr, number: 42, author: "alice" }),
+    );
+    expect(summarizeFoldedItem(items)).toBe(
+      "PR #42 opened by alice, commented by bob, CI passing, merged",
+    );
+  });
+
+  it("condenses draft, review, unknown CI/review and fallback clauses", () => {
+    const items = wrap(
+      ev("pr.custom", { ...pr, number: 9 }),
+      ev("pr.review_changed", { ...pr, number: 9, from: "none", to: "changes_requested" }),
+      ev("pr.draft_changed", { ...pr, number: 9, from: false, to: true }),
+      ev("pr.draft_changed", { ...pr, number: 9, from: true, to: false }),
+      ev("pr.ci_changed", { ...pr, number: 9, from: "none", to: "weird" }),
+    );
+    expect(summarizeFoldedItem(items)).toBe(
+      "PR #9 CI weird, converted to draft, review: changes requested, pr.custom",
+    );
+    const ready = wrap(
+      ev("pr.draft_changed", { ...pr, number: 9, from: true, to: false }),
+      ev("pr.review_changed", { ...pr, number: 9, from: "none", to: "odd" }),
+    );
+    expect(summarizeFoldedItem(ready)).toBe("PR #9 review: odd, marked ready for review");
+  });
+
+  it("condenses GitLab MR clauses matching Go digest output", () => {
+    const items = wrap(
+      ev("mr.state_changed", { ...mr, iid: 12, from: "opened", to: "merged" }),
+      ev("mr.pipeline_changed", { ...mr, iid: 12, from: "running", to: "success" }),
+      ev("mr.approval_changed", { ...mr, iid: 12, to: { approved: true, count: 1 } }),
+      ev("mr.approval_changed", { ...mr, iid: 12, to: { approved: false, count: 0 } }),
+      ev("mr.opened", { ...mr, iid: 12, author: "bob" }),
+    );
+    expect(summarizeFoldedItem(items)).toBe(
+      "MR !12 opened by bob, approved (1 approval), pipeline success, merged",
+    );
+
+    const notApproved = wrap(
+      ev("mr.state_changed", { ...mr, iid: 12, from: "locked", to: "opened" }),
+      ev("mr.approval_changed", { ...mr, iid: 12, to: { approved: false, count: 2 } }),
+      ev("mr.draft_changed", { ...mr, iid: 12, from: true, to: false }),
+    );
+    expect(summarizeFoldedItem(notApproved)).toBe(
+      "MR !12 marked ready for review, not approved (2 approvals), reopened",
+    );
+  });
+
+  it("condenses issue labels, state reasons, comments and reactions", () => {
+    const items = wrap(
+      ev("issue.state_changed", {
+        ...pr,
+        number: 5,
+        from: "open",
+        to: "closed",
+        state_reason: "not_planned",
+      }),
+      ev("issue.labels_changed", { ...pr, number: 5, from: [], to: ["bug", "triage"] }),
+      ev("issue.commented", { ...pr, number: 5, author: "carol" }),
+      ev("issue.commented", { ...pr, number: 5, author: "bob" }),
+      ev("issue.reacted", { ...pr, number: 5, added: { rocket: 1, heart: 2 } }),
+      ev("issue.reacted", { ...pr, number: 5, added: { "+1": 2 } }),
+      ev("issue.opened", { ...pr, number: 5, author: "alice" }),
+    );
+    expect(summarizeFoldedItem(items)).toBe(
+      "Issue #5 opened by alice, 5 reactions, 2 comments, labels (bug, triage), closed (not planned)",
+    );
+
+    const emptyLabels = wrap(
+      ev("issue.state_changed", { ...pr, number: 5, from: "closed", to: "open" }),
+      ev("issue.labels_changed", { ...pr, number: 5, from: ["bug"], to: [] }),
+      ev("issue.reacted", { ...pr, number: 5, added: { heart: 2, rocket: 1 } }),
+    );
+    expect(summarizeFoldedItem(emptyLabels)).toBe("Issue #5 +2 ❤️ +1 🚀, labels (none), reopened");
+  });
+
+  it("condenses discussion answers, replies and edge reaction payloads", () => {
+    const items = wrap(
+      ev("discussion.answer_changed", { ...pr, number: 8, from: "", to: "https://x/1" }),
+      ev("discussion.commented", { ...pr, number: 8, author: "bob", reply_to: "https://x/1" }),
+      ev("discussion.reacted", { ...pr, number: 8, added: { custom: 2 } }),
+      ev("discussion.opened", { ...pr, number: 8, author: "alice" }),
+    );
+    expect(summarizeFoldedItem(items)).toBe(
+      "Discussion #8 opened by alice, 2 reactions, reply by bob, answer chosen",
+    );
+
+    const removed = wrap(
+      ev("discussion.answer_changed", { ...pr, number: 8, from: "https://x/1", to: "" }),
+      ev("discussion.reacted", { ...pr, number: 8, added: {} }),
+    );
+    expect(summarizeFoldedItem(removed)).toBe("Discussion #8 reacted, answer removed");
   });
 });

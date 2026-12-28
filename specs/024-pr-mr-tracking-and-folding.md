@@ -215,3 +215,4 @@ One migration (`00032_gitlab_project_kind.sql`): renames `gitlab_release` to `gi
 - Phase 2 `L2` (`exotic`): `githubTrackedPRs` reads `r.header.Get("Link")` (single header line), matching pre-existing `pkg/collect/oci.go:78` and `pkg/collect/schedules.go:363`.
 - Phase 3 `L1` (`speculative`): `s.open` reads `e.payload` as a whole for both single and folded links (only runs on user clicks to `/r`, bounded by `MaxNotes`).
 - Phase 3 `L2` (`test`): `TestReadOnOpenFoldedDeliveries` drives scheduled digests through `Deliverer`; grouped polls share `SendDigest` (`pkg/route/digest.go:382`) and are covered in `TestReadOnOpenFoldedDigest`.
+- Phase 4 `L1` (`exotic`): `selectUpdate` receives an item from `effectiveStackItems` (with optimistic `patches` applied); if both a mutation and the follow-up `LIST_KEY` refetch fail simultaneously, `opened` retains the optimistic fields until the panel closes.

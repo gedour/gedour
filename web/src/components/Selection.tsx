@@ -1,4 +1,4 @@
-import { Check } from "lucide-react";
+import { Check, Minus } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -6,24 +6,31 @@ import { cn } from "@/lib/utils";
 
 /**
  * A row's leading icon that is also its selection checkbox: the check shows on hover or keyboard
- * focus, and on every row once one is selected.
+ * focus, and on every row once one is selected (or always when alwaysVisible is set).
  */
 export function SelectTile({
   label,
   selected,
   selecting,
+  alwaysVisible = false,
   onToggle,
   children,
   className,
 }: {
   label: string;
-  selected: boolean;
+  selected: boolean | "mixed";
   /** Some row is selected. */
   selecting: boolean;
+  /** Keeps the checkbox frame visible at rest (e.g. compact child rows without a KindIcon). */
+  alwaysVisible?: boolean;
   onToggle: () => void;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
 }) {
+  const checked = selected === true;
+  const mixed = selected === "mixed";
+  const active = checked || mixed;
+  const iconSize = alwaysVisible ? "size-3.5" : "size-5";
   return (
     <button
       type="button"
@@ -33,6 +40,7 @@ export function SelectTile({
       onClick={onToggle}
       className={cn(
         "group/tile relative grid size-10 shrink-0 place-items-center rounded-lg",
+        alwaysVisible && "min-h-6 min-w-6 rounded-md",
         className,
       )}
     >
@@ -41,12 +49,25 @@ export function SelectTile({
         aria-hidden
         className={cn(
           "absolute inset-0 grid place-items-center rounded-lg border-2 opacity-0 transition-opacity",
-          selected ? "border-beacon bg-beacon text-surface" : "border-line bg-surface text-muted",
-          (selected || selecting) && "opacity-100",
+          alwaysVisible && "rounded-md",
+          active ? "border-beacon bg-beacon text-surface" : "border-line bg-surface text-muted",
+          (active || selecting || alwaysVisible) && "opacity-100",
           "group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100",
         )}
       >
-        <Check className={cn("size-5", !selected && "opacity-40")} />
+        {mixed ? (
+          <Minus className={iconSize} />
+        ) : (
+          <Check
+            className={cn(
+              iconSize,
+              !checked &&
+                (alwaysVisible
+                  ? "opacity-0 transition-opacity group-hover/tile:opacity-40 group-focus-visible/tile:opacity-40"
+                  : "opacity-40"),
+            )}
+          />
+        )}
       </span>
     </button>
   );

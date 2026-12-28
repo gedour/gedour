@@ -1064,3 +1064,80 @@ test("a rule routes upstream changes to Web Push", async ({ page }) => {
     }
   }
 });
+
+// 024-AC7, 024-AC20, 024-AC21, 024-AC22: a github_repo watch with new_prs tracks PR #9514 from open to merge
+// on the fake upstream and folds both events into one collapsible stack in the inbox.
+test("a repo watch tracks PR open then merge and folds them in the inbox", async ({ page }) => {
+  const t = tag();
+  await page.goto("/inbox");
+  await setFixture(page, "a");
+  const call = await api(page);
+  const created: string[] = [];
+  try {
+    const res = await call("POST", "/api/v1/watches", {
+      name: `PR folding ${t}`,
+      kind: "github_repo",
+      schedule: "1h",
+      config: { repo: "cli/cli", api_url: UPSTREAM, releases: false, new_prs: true },
+    });
+    expect(res.status()).toBe(201);
+    const { id } = (await res.json()) as { id: string };
+    created.unshift(`/api/v1/watches/${id}`);
+    await expect
+      .poll(async () => (await (await call("GET", `/api/v1/watches/${id}`)).json()).last_status, {
+        timeout: 15_000,
+      })
+      .toBe("ok");
+
+    const rule = await call("POST", "/api/v1/rules", {
+      name: `PRs ${t}`,
+      watch_id: id,
+      filter: "",
+    });
+    expect(rule.status()).toBe(201);
+    created.unshift(`/api/v1/rules/${((await rule.json()) as { id: string }).id}`);
+
+    // Fixture B introduces PR #9514 (opened) while ignoring pre-existing PR #9512 (merged).
+    await setFixture(page, "b");
+    expect((await call("POST", `/api/v1/watches/${id}/run`)).status()).toBe(202);
+    const inboxTypes = async () =>
+      (
+        (await (await call("GET", `/api/v1/inbox?state=all&watch=${id}`)).json()).items as {
+          event: { type: string; payload: { number?: number } };
+        }[]
+      ).map((i) => `${i.event.type}#${i.event.payload.number}`);
+    await expect.poll(inboxTypes, { timeout: 15_000 }).toEqual(["pr.opened#9514"]);
+
+    // Merge PR #9514 on the fake upstream and run again: emits pr.state_changed.
+    expect((await page.request.post(`${UPSTREAM}/_pulls/9514/merge`)).status()).toBe(204);
+    expect((await call("POST", `/api/v1/watches/${id}/run`)).status()).toBe(202);
+    await expect
+      .poll(inboxTypes, { timeout: 15_000 })
+      .toEqual(["pr.state_changed#9514", "pr.opened#9514"]);
+
+    // The inbox folds both events into one stack row with "2 updates" and condensed summary.
+    await page.goto(`/inbox?state=all&watch=${id}`);
+    await expect(page.getByText("1 row (2 events)")).toBeVisible();
+    const stackBtn = page.locator(`#inbox-stack-${id}-pr-9514`);
+    await expect(stackBtn).toContainText("PR #9514 opened by dependabot[bot], merged");
+    const toggle = page.getByRole("button", { name: /^2 updates:/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const list = page.getByRole("list", { name: "Inbox, Today" });
+    await expect(list.getByRole("listitem")).toHaveCount(3);
+    await expect(list).toContainText("PR #9514 merged");
+    await expect(list).toContainText("PR #9514 opened by dependabot[bot]");
+    await expect(page.getByRole("complementary", { name: /^PR #/ })).toHaveCount(0);
+
+    await stackBtn.click();
+    const panel = page.getByRole("complementary", { name: "PR #9514 merged" });
+    await expect(panel.getByRole("list", { name: "Updates (2)" })).toBeVisible();
+  } finally {
+    await setFixture(page, "a");
+    for (const path of created) {
+      expect.soft((await call("DELETE", path)).ok(), path).toBe(true);
+    }
+  }
+});

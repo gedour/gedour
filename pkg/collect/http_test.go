@@ -66,7 +66,7 @@ func TestCollectorsAgainstUpstream(t *testing.T) {
 		// the request, so the healthy workflows never go stale on the wall clock.
 		{"github_schedules", map[string]any{"repo": "acme/widgets", "api_url": srv.URL, "alive_on": "success", "missed_runs": 3, "warn_days": 0, "auto_enable": false},
 			[]string{"schedule.enabled .github/workflows/mirror.yml"}},
-		{"gitlab_release", map[string]any{"base_url": srv.URL, "project": "gitlab-org/gitlab-runner"},
+		{"gitlab_project", map[string]any{"base_url": srv.URL, "project": "gitlab-org/gitlab-runner"},
 			[]string{"release.published v19.3.5", "release.published v19.3.6", "release.published v19.3.7", "release.published v19.3.8", "release.published v19.4.0"}},
 		{"gitlab_mr", map[string]any{"base_url": srv.URL, "project": "gitlab-org/gitlab-runner", "iid": 7764},
 			[]string{`mr.state_changed "opened">"merged"`, `mr.approval_changed {"approved":false,"count":0}>{"approved":true,"count":1}`, `mr.pipeline_changed "running">"success"`}},
@@ -87,7 +87,7 @@ func TestCollectorsAgainstUpstream(t *testing.T) {
 				t.Fatal(err)
 			}
 			// 004-AC1: only the release kinds hand notes over, and they reach the state nowhere.
-			if isRelease := tt.kind == "github_repo" || tt.kind == "gitlab_release"; isRelease != (f.Notes != nil) || strings.Contains(string(b), "## ") {
+			if isRelease := tt.kind == "github_repo" || tt.kind == "gitlab_project"; isRelease != (f.Notes != nil) || strings.Contains(string(b), "## ") {
 				t.Fatalf("notes %v in the state %.80s", f.Notes != nil, b)
 			}
 			events, err := c.Diff(a, b)
@@ -119,7 +119,7 @@ func TestConditionalRequests(t *testing.T) {
 		cfg  map[string]any
 	}{
 		{"github_repo", map[string]any{"repo": "cli/cli", "api_url": srv.URL}},
-		{"gitlab_release", map[string]any{"base_url": srv.URL, "project": "g/p"}},
+		{"gitlab_project", map[string]any{"base_url": srv.URL, "project": "g/p"}},
 	} {
 		t.Run(tt.kind, func(t *testing.T) {
 			up.SetFixture("a")
@@ -160,7 +160,7 @@ func TestCredentialHeaders(t *testing.T) {
 	if _, err := Collectors()["github_repo"].Collect(t.Context(), fetcher(t), cfgJSON(t, map[string]any{"repo": "a/b", "api_url": srv.URL}), cred); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Collectors()["gitlab_release"].Collect(t.Context(), fetcher(t), cfgJSON(t, map[string]any{"base_url": srv.URL, "project": "a/b"}), cred); err != nil {
+	if _, err := Collectors()["gitlab_project"].Collect(t.Context(), fetcher(t), cfgJSON(t, map[string]any{"base_url": srv.URL, "project": "a/b"}), cred); err != nil {
 		t.Fatal(err)
 	}
 	if seen[0] != "Bearer s3cret||gedour/test" || seen[1] != "|s3cret|gedour/test" {

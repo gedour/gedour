@@ -34,7 +34,7 @@ func TestReleaseFixtureNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gitlab, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_release", "b"))
+	gitlab, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_project", "b"))
 	if err != nil {
 		t.Fatal(err)
 	}

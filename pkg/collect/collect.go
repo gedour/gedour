@@ -94,7 +94,7 @@ func Collectors() map[string]Collector {
 		watch.KindGitHubIssue:      kind[watch.GitHubIssueConfig, IssueState]{collectGitHubIssue, diffIssue},
 		watch.KindGitHubDiscussion: kind[watch.GitHubDiscussionConfig, DiscussionState]{collectGitHubDiscussion, diffDiscussion},
 		watch.KindGitHubSchedules:  deadman[watch.GitHubSchedulesConfig, SchedulesState]{kind[watch.GitHubSchedulesConfig, SchedulesState]{collectGitHubSchedules, diffSchedules}},
-		watch.KindGitLabRelease:    kind[watch.GitLabReleaseConfig, ReleaseState]{collectGitLabReleases, diffReleases},
+		watch.KindGitLabProject:    kind[watch.GitLabProjectConfig, ReleaseState]{collectGitLabProject, diffReleases},
 		watch.KindGitLabMR:         kind[watch.GitLabMRConfig, MRState]{collectGitLabMR, diffMR},
 		watch.KindOCITags:          kind[watch.OCITagsConfig, TagState]{collectOCITags, diffTags},
 	}

@@ -327,7 +327,7 @@ export function StateView({
 }) {
   switch (kind) {
     case "github_repo":
-    case "gitlab_release":
+    case "gitlab_project":
       return <ReleaseTable state={state as ReleaseState} gap={releasesGap(state, config)} />;
     case "github_pr":
       return <PRSummary state={state as PRState} />;
@@ -676,7 +676,9 @@ function StateHistory({ watch, states }: { watch: Watch; states: StateSnapshot[]
         {states.map((s, i) => {
           // Only the current row reads against today's config; older rows keep what their run saw.
           const gap =
-            i === 0 && watch.kind === "github_repo" ? releasesGap(s.state, watch.config) : null;
+            i === 0 && (watch.kind === "github_repo" || watch.kind === "gitlab_project")
+              ? releasesGap(s.state, watch.config)
+              : null;
           return (
             <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
               <span className="w-28 shrink-0 text-xs text-muted">

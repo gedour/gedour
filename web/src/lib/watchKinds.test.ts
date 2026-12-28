@@ -63,7 +63,7 @@ describe("toConfig / fromConfig", () => {
     });
   });
 
-  // 022-AC16: the releases box is sent only when unchecked, so a config stored without it saves without it.
+  // 022-AC16, 024-AC4: the releases box is sent only when unchecked, so a config stored without it saves without it.
   it("sends releases only when unchecked", () => {
     expect(toConfig("github_repo", fromConfig({ repo: "a/b" }))).not.toHaveProperty("releases");
     expect(toConfig("github_repo", { repo: "a/b", releases: true })).not.toHaveProperty("releases");
@@ -72,6 +72,15 @@ describe("toConfig / fromConfig", () => {
     });
     expect(toConfig("github_repo", fromConfig({ repo: "a/b", releases: false }))).toMatchObject({
       releases: false,
+    });
+    expect(toConfig("gitlab_project", fromConfig({ project: "g/p" }))).toEqual({
+      project: "g/p",
+      new_mrs: false,
+    });
+    expect(toConfig("gitlab_project", { project: "g/p", releases: false, new_mrs: true })).toEqual({
+      project: "g/p",
+      releases: false,
+      new_mrs: true,
     });
   });
 
@@ -102,7 +111,12 @@ describe("targetSummary", () => {
     ["github_issue", { repo: "cli/cli", number: 9400 }, "cli/cli #9400"],
     ["github_discussion", { repo: "cli/cli", number: 9507 }, "cli/cli #9507"],
     ["github_schedules", { repo: "acme/widgets", missed_runs: 3 }, "acme/widgets schedules"],
-    ["gitlab_release", { project: "a/b" }, "a/b releases"],
+    // 024-AC4: bare project when releases is off or new_mrs is on, "<project> releases" otherwise.
+    ["gitlab_project", { project: "a/b" }, "a/b releases"],
+    ["gitlab_project", { project: "a/b", new_mrs: false }, "a/b releases"],
+    ["gitlab_project", { project: "a/b", new_mrs: true }, "a/b"],
+    ["gitlab_project", { project: "a/b", releases: false, new_mrs: true }, "a/b"],
+    ["gitlab_project", { project: "a/b", releases: false }, "a/b"],
     ["gitlab_mr", { project: "a/b", iid: 9 }, "a/b !9"],
     ["oci_tags", { registry: "docker.io", repository: "library/postgres" }, "postgres tags"],
     ["oci_tags", { registry: "docker.io", repository: "bitnami/redis" }, "bitnami/redis tags"],
@@ -114,6 +128,7 @@ describe("targetSummary", () => {
 
   it("labels kinds and credentials", () => {
     expect(kindInfo("gitlab_mr").credential).toBe("gitlab_token");
+    expect(kindInfo("gitlab_project").label).toBe("GitLab project");
     expect(kindInfo("nope" as "oci_tags").kind).toBe("github_repo");
     expect(kindInfo("github_repo").blurb).toBe(
       "Releases, new issues, PRs, discussions and security advisories of a repository",
@@ -151,10 +166,16 @@ describe("upstreamPage", () => {
       { repo: "o/r", api_url: "https://api.github.com" },
       "https://github.com/o/r/actions",
     ],
+    // 024-AC4: every gitlab_project watch links to <base>/<project>.
     [
-      "gitlab_release",
+      "gitlab_project",
       { project: "g/p", base_url: "https://gitlab.com" },
-      "https://gitlab.com/g/p/-/releases",
+      "https://gitlab.com/g/p",
+    ],
+    [
+      "gitlab_project",
+      { project: "g/s/p", base_url: "https://git.example.com", new_mrs: true },
+      "https://git.example.com/g/s/p",
     ],
     [
       "gitlab_mr",
@@ -174,7 +195,7 @@ describe("upstreamPage", () => {
     ["oci_tags", { registry: "quay.io", repository: "a/b" }, "https://quay.io/repository/a/b"],
     ["oci_tags", { registry: "ghcr.io", repository: "a/b" }, "https://ghcr.io/a/b"],
     ["oci_tags", { registry: "registry.example.com:5000", repository: "a/b" }, null],
-    ["gitlab_release", { project: "g/p", base_url: "javascript:alert(1)//" }, null],
+    ["gitlab_project", { project: "g/p", base_url: "javascript:alert(1)//" }, null],
   ] as const)("%s %j", (kind, config, want) => {
     expect(upstreamPage({ kind, config })).toBe(want);
   });
@@ -219,8 +240,8 @@ describe("credentialHost", () => {
     ["github_pr", { api_url: " https://ghe.example.com:8443/api/v3 " }, "ghe.example.com:8443"],
     ["github_schedules", {}, "api.github.com"],
     ["gitlab_mr", {}, "gitlab.com"],
-    ["gitlab_release", { base_url: "https://git.example.com" }, "git.example.com"],
-    ["gitlab_release", { base_url: "not a url" }, "not a url"],
+    ["gitlab_project", { base_url: "https://git.example.com" }, "git.example.com"],
+    ["gitlab_project", { base_url: "not a url" }, "not a url"],
     ["oci_tags", {}, "docker.io"],
     ["oci_tags", { registry: "GHCR.io" }, "ghcr.io"],
     ["oci_tags", { registry: "index.docker.io" }, "docker.io"],

@@ -106,7 +106,7 @@ func TestConfigValidation(t *testing.T) {
 		{"docker hub other port", KindOCITags, `{"registry":"docker.io:8443","repository":"a/b"}`, `{"registry":"docker.io:8443","repository":"a/b","semver_only":false}`, nil},
 		{"bare port", KindOCITags, `{"registry":":443","repository":"a/b"}`, "", []string{"body.config.registry"}},
 		{"github empty query", KindGitHubRepo, `{"repo":"a/b","api_url":"https://ghe.example/x?"}`, "", []string{"body.config.api_url"}},
-		{"gitlab empty fragment", KindGitLabRelease, `{"project":"a/b","base_url":"https://git.example/x#"}`, "", []string{"body.config.base_url"}},
+		{"gitlab empty fragment", KindGitLabProject, `{"project":"a/b","base_url":"https://git.example/x#"}`, "", []string{"body.config.base_url"}},
 		{"github query", KindGitHubRepo, `{"repo":"a/b","api_url":"https://ghe.example/?x=1"}`, "", []string{"body.config.api_url"}},
 		{"github relative url", KindGitHubRepo, `{"repo":"a/b","api_url":"/api"}`, "", []string{"body.config.api_url"}},
 		{"github ftp url", KindGitHubRepo, `{"repo":"a/b","api_url":"ftp://ghe.example"}`, "", []string{"body.config.api_url"}},
@@ -150,13 +150,30 @@ func TestConfigValidation(t *testing.T) {
 		{"github schedules alive_on", KindGitHubSchedules, `{"repo":"a/b","alive_on":"failure"}`, "", []string{"body.config.alive_on"}},
 		{"github schedules all bad", KindGitHubSchedules, `{"repo":"a","alive_on":"x","missed_runs":-1,"warn_days":99,"api_url":"http://ghe.example"}`, "",
 			[]string{"body.config.repo", "body.config.api_url", "body.config.alive_on", "body.config.missed_runs", "body.config.warn_days"}},
-		{"gitlab release defaults", KindGitLabRelease, `{"project":"gitlab-org/gitlab"}`,
+		{"gitlab project defaults", KindGitLabProject, `{"project":"gitlab-org/gitlab"}`,
 			`{"base_url":"https://gitlab.com","project":"gitlab-org/gitlab"}`, nil},
-		{"gitlab nested self-hosted", KindGitLabRelease, `{"project":"/grp/sub/proj/","base_url":"https://git.example"}`,
+		{"gitlab nested self-hosted", KindGitLabProject, `{"project":"/grp/sub/proj/","base_url":"https://git.example"}`,
 			`{"base_url":"https://git.example","project":"grp/sub/proj"}`, nil},
-		{"gitlab single segment", KindGitLabRelease, `{"project":"proj"}`, "", []string{"body.config.project"}},
-		{"gitlab route marker", KindGitLabRelease, `{"project":"grp/-/proj"}`, "", []string{"body.config.project"}},
-		{"gitlab http base", KindGitLabRelease, `{"project":"a/b","base_url":"http://git.example"}`, "", []string{"body.config.base_url"}},
+		{"gitlab single segment", KindGitLabProject, `{"project":"proj"}`, "", []string{"body.config.project"}},
+		{"gitlab route marker", KindGitLabProject, `{"project":"grp/-/proj"}`, "", []string{"body.config.project"}},
+		{"gitlab http base", KindGitLabProject, `{"project":"a/b","base_url":"http://git.example"}`, "", []string{"body.config.base_url"}},
+		// 024-AC4: gitlab_project boxes mirror github_repo (releases dropped when on, new_mrs omitempty, both off refused).
+		{"gitlab project releases on", KindGitLabProject, `{"project":"a/b","releases":true}`,
+			`{"base_url":"https://gitlab.com","project":"a/b"}`, nil},
+		{"gitlab project releases null", KindGitLabProject, `{"project":"a/b","releases":null}`,
+			`{"base_url":"https://gitlab.com","project":"a/b"}`, nil},
+		{"gitlab project new_mrs off", KindGitLabProject, `{"project":"a/b","new_mrs":false}`,
+			`{"base_url":"https://gitlab.com","project":"a/b"}`, nil},
+		{"gitlab project new_mrs on", KindGitLabProject, `{"project":"a/b","new_mrs":true}`,
+			`{"base_url":"https://gitlab.com","new_mrs":true,"project":"a/b"}`, nil},
+		{"gitlab project releases off with new_mrs", KindGitLabProject, `{"project":"a/b","releases":false,"new_mrs":true}`,
+			`{"base_url":"https://gitlab.com","new_mrs":true,"project":"a/b","releases":false}`, nil},
+		{"024-AC4 gitlab project watches nothing", KindGitLabProject, `{"project":"a/b","releases":false}`, "", []string{"body.config.releases"}},
+		{"024-AC4 gitlab project watches nothing, boxes off", KindGitLabProject, `{"project":"a/b","releases":false,"new_mrs":false}`, "", []string{"body.config.releases"}},
+		{"gitlab project new_mrs not bool", KindGitLabProject, `{"project":"a/b","new_mrs":"yes"}`, "", []string{"body.config.new_mrs"}},
+		{"gitlab project releases not bool", KindGitLabProject, `{"project":"a/b","releases":"no"}`, "", []string{"body.config.releases"}},
+		// 024-AC3: the old kind name is refused.
+		{"024-AC3 old gitlab kind", "gitlab_" + "release", `{"project":"a/b"}`, "", []string{"body.kind"}},
 		{"gitlab mr", KindGitLabMR, `{"project":"a/b","iid":7}`, `{"base_url":"https://gitlab.com","iid":7,"project":"a/b"}`, nil},
 		{"gitlab mr negative", KindGitLabMR, `{"project":"a/b","iid":-1}`, "", []string{"body.config.iid"}},
 		{"gitlab mr iid string", KindGitLabMR, `{"project":"a/b","iid":"7"}`, "", []string{"body.config.iid"}},
@@ -227,7 +244,7 @@ func TestHelpers(t *testing.T) {
 		}
 	}
 	for kind, want := range map[string]string{KindGitHubRepo: CredGitHubToken, KindGitHubPR: CredGitHubToken, KindGitHubIssue: CredGitHubToken, KindGitHubDiscussion: CredGitHubToken, KindGitHubSchedules: CredGitHubToken,
-		KindGitLabRelease: CredGitLabToken, KindGitLabMR: CredGitLabToken, KindOCITags: CredRegistryBasic} {
+		KindGitLabProject: CredGitLabToken, KindGitLabMR: CredGitLabToken, KindOCITags: CredRegistryBasic} {
 		if CredentialKindFor(kind) != want {
 			t.Errorf("%s: %s", kind, CredentialKindFor(kind))
 		}

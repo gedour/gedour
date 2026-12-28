@@ -23,14 +23,21 @@ func gitlabProject(base, project string) string {
 	return fmt.Sprintf("%s/api/v4/projects/%s", base, url.PathEscape(project))
 }
 
-func collectGitLabReleases(ctx context.Context, f *Fetcher, cfg watch.GitLabReleaseConfig, cred *Credential) (ReleaseState, error) {
-	r, err := f.get(ctx, gitlabProject(cfg.BaseURL, cfg.Project)+"/releases?per_page=50", gitlabHeaders(cred), true)
-	if err != nil {
-		return ReleaseState{}, err
+func collectGitLabProject(ctx context.Context, f *Fetcher, cfg watch.GitLabProjectConfig, cred *Credential) (ReleaseState, error) {
+	s := ReleaseState{ReleasesOff: true}
+	if cfg.ReleasesOn() {
+		// A 304 ends the whole run with no state: with new_mrs on, read releases unconditionally so the MR fetch still runs.
+		r, err := f.get(ctx, gitlabProject(cfg.BaseURL, cfg.Project)+"/releases?per_page=50", gitlabHeaders(cred), !cfg.NewMRs)
+		if err != nil {
+			return ReleaseState{}, err
+		}
+		s, err = normalizeGitLabReleases(r.body)
+		f.Notes = s.Notes
+		if err != nil {
+			return ReleaseState{}, err
+		}
 	}
-	s, err := normalizeGitLabReleases(r.body)
-	f.Notes = s.Notes
-	return s, err
+	return s, nil
 }
 
 func normalizeGitLabReleases(body []byte) (ReleaseState, error) {

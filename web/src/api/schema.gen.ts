@@ -1253,7 +1253,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -1887,7 +1887,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -2072,7 +2072,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       /** @description Error or rate-limit message of the last run, up to 1 KiB */
@@ -2111,7 +2111,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -4036,7 +4036,7 @@ export interface operations {
           | "github_issue"
           | "github_discussion"
           | "github_schedules"
-          | "gitlab_release"
+          | "gitlab_project"
           | "gitlab_mr"
           | "oci_tags";
         /** @description Case-insensitive match on the name or the config */

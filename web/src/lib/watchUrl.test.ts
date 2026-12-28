@@ -46,10 +46,11 @@ describe("recognize", () => {
       "oci_tags",
       { registry: "ghcr.io", repository: "acme/api" },
     ],
-    ["https://gitlab.com/gitlab-org/gitlab", "gitlab_release", { project: "gitlab-org/gitlab" }],
+    // 024-AC5: GitLab project and releases URLs pick gitlab_project.
+    ["https://gitlab.com/gitlab-org/gitlab", "gitlab_project", { project: "gitlab-org/gitlab" }],
     [
       "https://gitlab.com/gitlab-org/gitlab/-/releases",
-      "gitlab_release",
+      "gitlab_project",
       { project: "gitlab-org/gitlab" },
     ],
     [
@@ -64,12 +65,12 @@ describe("recognize", () => {
     ],
     [
       "https://gitlab.example.org/team/sub/app",
-      "gitlab_release",
+      "gitlab_project",
       { project: "team/sub/app", base_url: "https://gitlab.example.org" },
     ],
     [
       "https://git.example.com/team/app/-/releases",
-      "gitlab_release",
+      "gitlab_project",
       { project: "team/app", base_url: "https://git.example.com" },
     ],
     [

@@ -907,6 +907,17 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   script of the previous version that replaces a secret on a new pod clears the date. Rollback: deploy the older image
   first, then run migration 31's `Down` section, then 30's, by hand (`psql`) and delete versions 31 and 30 from
   `goose_db_version`. They erase the dates, days, notes and reminder times.
+- GitLab project watches (migration 32). `gitlab_release` becomes `gitlab_project`: saved watches and literal
+  `watch.kind` checks in rule filters are rewritten automatically. During a rolling update, pods on the older
+  image fail `gitlab_project` runs (`no collector for kind`), answer 500 to new `gitlab_release` creates, and
+  refuse `gitlab_project` config edits with 400 until replaced. User scripts comparing `watch.kind` to
+  `"gitlab_release"` are not rewritten automatically and must be updated by hand. Rollback: scale web and
+  worker to 0, run migration 32's `Down` section by hand (`psql`), delete version 32 from `goose_db_version`,
+  then deploy the older image. After a rollback, any watch that stored `releases: false` or `new_mrs` needs
+  one save from the older UI before API or MCP `PATCH` accepts edits to its config. Images v2.5.0 and later
+  baseline a missing `releases` list quietly; images older than v2.5.0 read it as an empty list, so re-enable
+  `releases` on affected watches and let one run succeed before rolling back to them to avoid emitting up to
+  50 old releases.
 
 ## Endpoints
 

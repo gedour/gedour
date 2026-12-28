@@ -256,13 +256,13 @@ func TestGitHubPRDecisions(t *testing.T) {
 	})
 }
 
-// 001-AC7: gitlab_release.
-func TestGitLabReleaseFixtures(t *testing.T) {
-	a, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_release", "a"))
+// 001-AC7: gitlab_project.
+func TestGitLabProjectFixtures(t *testing.T) {
+	a, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_project", "a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_release", "b"))
+	b, err := normalizeGitLabReleases(testupstream.Fixture("gitlab_project", "b"))
 	if err != nil {
 		t.Fatal(err)
 	}

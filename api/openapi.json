@@ -890,7 +890,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -2647,7 +2647,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -3173,7 +3173,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -3263,7 +3263,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -5815,7 +5815,7 @@
                 "github_issue",
                 "github_discussion",
                 "github_schedules",
-                "gitlab_release",
+                "gitlab_project",
                 "gitlab_mr",
                 "oci_tags"
               ],

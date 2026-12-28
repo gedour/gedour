@@ -130,7 +130,7 @@ func New() *Server {
 	s.mux.HandleFunc("GET /repos/{o}/{r}/issues/{n}/comments", byNumber(s.static("github_issue", "comments"), s.static("github_pr", "issue_comments")))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/commits/{sha}/check-runs", s.static("github_pr", "check_runs"))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/commits/{sha}/status", s.static("github_pr", "status"))
-	s.mux.HandleFunc("GET /api/v4/projects/{p}/releases", s.static("gitlab_release", ""))
+	s.mux.HandleFunc("GET /api/v4/projects/{p}/releases", s.static("gitlab_project", ""))
 	s.mux.HandleFunc("GET /api/v4/projects/{p}/merge_requests/{iid}", s.static("gitlab_mr", "merge_request"))
 	s.mux.HandleFunc("GET /api/v4/projects/{p}/merge_requests/{iid}/approvals", s.static("gitlab_mr", "approvals"))
 	s.mux.HandleFunc("GET /v2/{rest...}", s.tags)

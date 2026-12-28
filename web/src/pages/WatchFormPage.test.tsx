@@ -268,13 +268,48 @@ describe("WatchFormPage (new)", () => {
     });
   });
 
+  // 024-AC5: pasting a GitLab project or releases URL picks gitlab_project with releases and merge requests boxes.
+  it("picks GitLab project from a pasted URL and offers its boxes", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [] },
+      "/api/v1/watches": () => problem(400, "x"),
+    });
+    renderApp("/watches/new");
+    const paste = screen.getByLabelText(/Paste a URL/);
+    await userEvent.type(paste, "https://gitlab.com/group/project");
+    expect(kindCard("GitLab project")).toBeChecked();
+    expect(screen.getByLabelText("Project path")).toHaveValue("group/project");
+
+    await userEvent.clear(paste);
+    await userEvent.type(paste, "https://gitlab.com/group/project/-/releases");
+    expect(kindCard("GitLab project")).toBeChecked();
+
+    const releases = screen.getByRole("checkbox", { name: "Report releases" });
+    const mrs = screen.getByRole("checkbox", { name: "Report merge requests" });
+    expect(releases).toBeChecked();
+    expect(releases).toHaveAccessibleDescription("Unchecked, each run makes 1 request less");
+    expect(mrs).not.toBeChecked();
+    expect(mrs).toHaveAccessibleDescription(
+      "Opens, closes, merges and reopens of MRs opened after enabling: 1 to 5 requests per run.",
+    );
+
+    await userEvent.click(releases);
+    await userEvent.click(mrs);
+    await userEvent.click(screen.getByRole("button", { name: "Create watch" }));
+    await waitFor(() => expect(lastCall(fn, "/api/v1/watches", "POST")).toBeDefined());
+    expect(lastCall(fn, "/api/v1/watches", "POST")?.body).toMatchObject({
+      kind: "gitlab_project",
+      config: { project: "group/project", releases: false, new_mrs: true },
+    });
+  });
+
   it("keeps compatible fields when the kind changes", async () => {
     mockApi({ "/api/v1/credentials": { items: [] } });
     renderApp("/watches/new");
     await userEvent.type(screen.getByLabelText("Repository"), "golang/go");
     await userEvent.click(kindCard("GitHub pull request"));
     expect(screen.getByLabelText("Repository")).toHaveValue("golang/go");
-    await userEvent.click(kindCard("GitLab releases"));
+    await userEvent.click(kindCard("GitLab project"));
     expect(screen.queryByLabelText("Repository")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Project path")).toHaveValue("");
     await userEvent.click(kindCard("GitHub repository"));
@@ -483,7 +518,7 @@ describe("WatchFormPage default schedule", () => {
     renderApp("/watches/new");
     const schedule = await screen.findByLabelText("Schedule", { exact: true });
     expect(schedule).toHaveValue("1h");
-    await userEvent.click(kindCard("GitLab releases"));
+    await userEvent.click(kindCard("GitLab project"));
     expect(schedule).toHaveValue("15m");
     await userEvent.click(kindCard("GitHub pull request"));
     expect(schedule).toHaveValue("1h");

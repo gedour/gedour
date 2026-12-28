@@ -548,7 +548,7 @@ test("rules on release notes route the right releases", async ({ page }) => {
     }),
     await post("/api/v1/watches", {
       name: `Notes GitLab ${t}`,
-      kind: "gitlab_release",
+      kind: "gitlab_project",
       schedule: "1h",
       config: { project: "gitlab-org/gitlab-runner", base_url: UPSTREAM },
     }),

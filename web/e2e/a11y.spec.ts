@@ -96,12 +96,11 @@ for (const theme of ["light", "dark"] as const) {
         await page.goto(path);
         await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
         await expect(page.locator("[aria-busy=true]")).toHaveCount(0);
-        // 008-AC15: the default kind's form, its new-items boxes and their hint, is the one checked.
+        // 008-AC15, 024-AC5: the default kind's form, its item boxes and their hints, is the one checked.
         if (path === "/watches/new") {
-          await expect(
-            page.getByRole("checkbox", { name: "Report new pull requests" }),
-          ).toBeVisible();
+          await expect(page.getByRole("checkbox", { name: "Report pull requests" })).toBeVisible();
           await expect(page.getByText(/1 more request:/)).toBeVisible();
+          await expect(page.getByText(/Pull requests: read/)).toBeVisible();
           // 011-AC17: and the discussions box with its own hint.
           await expect(page.getByText(/2 to 3 more requests/)).toBeVisible();
         }

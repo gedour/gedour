@@ -211,4 +211,5 @@ One migration (`00032_gitlab_project_kind.sql`): renames `gitlab_release` to `gi
 
 ## Logged deviations
 
-- (none yet)
+- Phase 2 `L1` (`test`): GitLab 5-page cap, malformed `X-Next-Page`, and cross-host `Link` via `githubTrackedPRs` not duplicated in `tracked_test.go` (pagination cap mirrors GitHub; `relLink` cross-host guard already covered in `pkg/collect/http_test.go`).
+- Phase 2 `L2` (`exotic`): `githubTrackedPRs` reads `r.header.Get("Link")` (single header line), matching pre-existing `pkg/collect/oci.go:78` and `pkg/collect/schedules.go:363`.

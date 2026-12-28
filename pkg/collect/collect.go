@@ -75,26 +75,41 @@ func (k kind[C, S]) Diff(old, new json.RawMessage) ([]Event, error) {
 	return k.diff(o, n), nil
 }
 
-// Deadman is a kind that reports what is already broken on its first run: its first state diffs against an empty one
-// instead of being a quiet baseline (unlike 001-AC8). It also reads its last stored state in Fetcher.Prev.
-type Deadman interface {
+// NeedsPrev is a kind that reads its last stored state in Fetcher.Prev and its pagination cutoff in Fetcher.LastOKAt.
+type NeedsPrev interface {
 	Collector
+	needsPrev()
+}
+
+type withPrev[C, S any] struct{ kind[C, S] }
+
+func (withPrev[C, S]) needsPrev() {}
+
+// Deadman is a kind that reports what is already broken on its first run: its first state diffs against an empty one
+// instead of being a quiet baseline (unlike 001-AC8). It embeds NeedsPrev.
+type Deadman interface {
+	NeedsPrev
 	deadman()
 }
 
-type deadman[C, S any] struct{ kind[C, S] }
+type deadman[C, S any] struct{ withPrev[C, S] }
 
 func (deadman[C, S]) deadman() {}
+
+var (
+	_ NeedsPrev = withPrev[struct{}, struct{}]{}
+	_ Deadman   = deadman[struct{}, struct{}]{}
+)
 
 // Collectors returns the collector of every watch kind.
 func Collectors() map[string]Collector {
 	return map[string]Collector{
-		watch.KindGitHubRepo:       kind[watch.GitHubRepoConfig, ReleaseState]{collectGitHubRepo, diffReleases},
+		watch.KindGitHubRepo:       withPrev[watch.GitHubRepoConfig, ReleaseState]{kind[watch.GitHubRepoConfig, ReleaseState]{collectGitHubRepo, diffReleases}},
 		watch.KindGitHubPR:         kind[watch.GitHubPRConfig, PRState]{collectGitHubPR, diffPR},
 		watch.KindGitHubIssue:      kind[watch.GitHubIssueConfig, IssueState]{collectGitHubIssue, diffIssue},
 		watch.KindGitHubDiscussion: kind[watch.GitHubDiscussionConfig, DiscussionState]{collectGitHubDiscussion, diffDiscussion},
-		watch.KindGitHubSchedules:  deadman[watch.GitHubSchedulesConfig, SchedulesState]{kind[watch.GitHubSchedulesConfig, SchedulesState]{collectGitHubSchedules, diffSchedules}},
-		watch.KindGitLabProject:    kind[watch.GitLabProjectConfig, ReleaseState]{collectGitLabProject, diffReleases},
+		watch.KindGitHubSchedules:  deadman[watch.GitHubSchedulesConfig, SchedulesState]{withPrev[watch.GitHubSchedulesConfig, SchedulesState]{kind[watch.GitHubSchedulesConfig, SchedulesState]{collectGitHubSchedules, diffSchedules}}},
+		watch.KindGitLabProject:    withPrev[watch.GitLabProjectConfig, ReleaseState]{kind[watch.GitLabProjectConfig, ReleaseState]{collectGitLabProject, diffReleases}},
 		watch.KindGitLabMR:         kind[watch.GitLabMRConfig, MRState]{collectGitLabMR, diffMR},
 		watch.KindOCITags:          kind[watch.OCITagsConfig, TagState]{collectOCITags, diffTags},
 	}

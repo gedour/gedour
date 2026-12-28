@@ -107,7 +107,8 @@ func TestReleasesBaseline(t *testing.T) {
 	}
 }
 
-// 024-AC4: gitlab_project skips /releases when releases is false, and reads /releases unconditionally when new_mrs is on.
+// 024-AC4, 024-AC11: gitlab_project skips /releases when releases is false (still reading /merge_requests), and reads
+// /releases unconditionally when new_mrs is on.
 func TestGitLabProjectReleasesBox(t *testing.T) {
 	rec := &advisoryRecorder{up: testupstream.New()}
 	srv := httptest.NewServer(rec)
@@ -120,11 +121,13 @@ func TestGitLabProjectReleasesBox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rec.paths) != 0 || string(b) != `{}` || f.Notes != nil {
+	if !slices.Equal(rec.paths, []string{"/api/v4/projects/gitlab-org/gitlab-runner/merge_requests "}) ||
+		string(b) != `{"tracked_mrs":{"since":"2026-11-01T10:15:00Z","floor_number":7764,"items":[]}}` || f.Notes != nil {
 		t.Fatalf("releases off: paths %v state %s notes %v", rec.paths, b, f.Notes)
 	}
 
 	// With new_mrs on and releases on, a cached ETag must not produce a 304.
+	rec.paths = nil
 	f2 := fetcher(t)
 	f2.Cache = map[string]Validators{srv.URL + "/api/v4/projects/gitlab-org%2Fgitlab-runner/releases?per_page=50": {ETag: `"x"`}}
 	if _, err := Collectors()["gitlab_project"].Collect(t.Context(), f2, cfgJSON(t, map[string]any{
@@ -132,7 +135,10 @@ func TestGitLabProjectReleasesBox(t *testing.T) {
 	}), nil); err != nil {
 		t.Fatalf("new_mrs on: %v", err)
 	}
-	if !slices.Equal(rec.paths, []string{"/api/v4/projects/gitlab-org/gitlab-runner/releases "}) || f2.Notes == nil {
+	if !slices.Equal(rec.paths, []string{
+		"/api/v4/projects/gitlab-org/gitlab-runner/releases ",
+		"/api/v4/projects/gitlab-org/gitlab-runner/merge_requests ",
+	}) || f2.Notes == nil {
 		t.Fatalf("new_mrs on: paths %v notes %v", rec.paths, f2.Notes != nil)
 	}
 }

@@ -175,6 +175,13 @@ describe("summarizeEvent", () => {
       "PR #12 opened by alice",
       "change",
     ],
+    // 024-AC13: mr.opened mirrors pkg/notify/message.go.
+    [
+      ev("mr.opened", { ...mr, iid: 12, author: "alice", labels: [] }),
+      "New MR",
+      "MR !12 opened by alice",
+      "change",
+    ],
     // 022-AC12: advisory summaries, mirrored in pkg/notify/message.go; empty CVE id or severity left out.
     [
       ev("advisory.published", { ghsa_id: "GHSA-a", cve_id: "CVE-2026-1234", severity: "high" }),

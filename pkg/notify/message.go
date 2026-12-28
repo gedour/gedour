@@ -200,6 +200,8 @@ func summarize(e Event) string {
 		return "Answer chosen on discussion #" + str(p["number"])
 	case "pr.opened":
 		return pr + " opened by " + str(p["author"])
+	case "mr.opened":
+		return mr + " opened by " + str(p["author"])
 	case "discussion.opened":
 		return discussion + " opened by " + str(p["author"])
 	case "advisory.published":

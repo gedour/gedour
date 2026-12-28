@@ -150,40 +150,42 @@ func TestWithItems(t *testing.T) {
 	}
 }
 
-// 008-AC4: both boxes off, a github_repo run makes the one releases request, conditional, and stores no
-// numbers; a box on adds the issues request and stores them.
+// 008-AC4, 024-AC10: both boxes off, a github_repo run makes the one releases request, conditional, and stores no
+// item state; new_issues hits /issues, new_prs hits /pulls and stores tracked_prs (0 /issues hits without new_issues).
 func TestGitHubRepoRequests(t *testing.T) {
 	up := testupstream.New()
 	srv := httptest.NewServer(up)
 	defer srv.Close()
 	c := Collectors()["github_repo"]
+	const trackedA = `,"tracked_prs":{"since":"2026-11-01T10:15:00Z","floor_number":9512,"items":[]}`
 	for _, tt := range []struct {
 		name          string
 		cfg           map[string]any
 		issueHits     int
+		pullHits      int
 		discHits      int
 		lists         string // the state after "releases":[...]
 		wantValidator bool
 	}{
 		// 011-AC1: boxes off, no discussions request.
-		{"boxes off", map[string]any{"repo": "cli/cli", "api_url": srv.URL}, 0, 0, `}`, true},
-		{"new_issues", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true}, 1, 0, `,"issues":[9511,9509]}`, false},
-		{"new_prs", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_prs": true}, 1, 0, `,"prs":[9512,9508]}`, false},
-		{"both", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true, "new_prs": true}, 1, 0, `,"issues":[9511,9509],"prs":[9512,9508]}`, false},
+		{"boxes off", map[string]any{"repo": "cli/cli", "api_url": srv.URL}, 0, 0, 0, `}`, true},
+		{"new_issues", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true}, 1, 0, 0, `,"issues":[9511,9509]}`, false},
+		{"new_prs", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_prs": true}, 0, 1, 0, trackedA + `}`, false},
+		{"both", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true, "new_prs": true}, 1, 1, 0, `,"issues":[9511,9509]` + trackedA + `}`, false},
 		// 011-AC2: the discussions box alone reads the releases unconditionally, and the discussions (probe and page), not the issues.
-		{"new_discussions", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_discussions": true}, 0, 2, `,"discussions":[9510,9507]}`, false},
-		{"all boxes", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true, "new_prs": true, "new_discussions": true}, 1, 2,
-			`,"issues":[9511,9509],"prs":[9512,9508],"discussions":[9510,9507]}`, false},
+		{"new_discussions", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_discussions": true}, 0, 0, 2, `,"discussions":[9510,9507]}`, false},
+		{"all boxes", map[string]any{"repo": "cli/cli", "api_url": srv.URL, "new_issues": true, "new_prs": true, "new_discussions": true}, 1, 1, 2,
+			`,"issues":[9511,9509]` + trackedA + `,"discussions":[9510,9507]}`, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			rel0, iss0, disc0 := up.Hits("/repos/cli/cli/releases"), up.Hits("/repos/cli/cli/issues"), up.Hits("/repos/cli/cli/discussions")
+			rel0, iss0, pr0, disc0 := up.Hits("/repos/cli/cli/releases"), up.Hits("/repos/cli/cli/issues"), up.Hits("/repos/cli/cli/pulls"), up.Hits("/repos/cli/cli/discussions")
 			f := fetcher(t)
 			b, err := c.Collect(t.Context(), f, cfgJSON(t, tt.cfg), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r, i, d := up.Hits("/repos/cli/cli/releases")-rel0, up.Hits("/repos/cli/cli/issues")-iss0, up.Hits("/repos/cli/cli/discussions")-disc0; r != 1 || i != tt.issueHits || d != tt.discHits {
-				t.Fatalf("hits: releases %d, issues %d, discussions %d", r, i, d)
+			if r, i, p, d := up.Hits("/repos/cli/cli/releases")-rel0, up.Hits("/repos/cli/cli/issues")-iss0, up.Hits("/repos/cli/cli/pulls")-pr0, up.Hits("/repos/cli/cli/discussions")-disc0; r != 1 || i != tt.issueHits || p != tt.pullHits || d != tt.discHits {
+				t.Fatalf("hits: releases %d, issues %d, pulls %d, discussions %d", r, i, p, d)
 			}
 			if !strings.HasSuffix(string(b), `]`+tt.lists) || strings.Count(string(b), "[") != 1+strings.Count(tt.lists, "[") {
 				t.Fatalf("state %s", b)
@@ -191,15 +193,15 @@ func TestGitHubRepoRequests(t *testing.T) {
 			if got := len(f.Updates) == 1; got != tt.wantValidator {
 				t.Fatalf("validators %v", f.Updates)
 			}
-			if (f.Items != nil) != (tt.issueHits+tt.discHits > 0) {
+			if (f.Items != nil) != (tt.issueHits+tt.pullHits+tt.discHits > 0) {
 				t.Fatalf("items %v", f.Items)
 			}
 		})
 	}
 }
 
-// A box on: the releases URL's stored ETag is not sent, so a 304 on it cannot skip the issues list, and an
-// empty list stores [] (stored, nothing in it), not nothing.
+// A box on: the releases URL's stored ETag is not sent, so a 304 on it cannot skip the pulls list, and an
+// empty repo stores tracked_prs with empty items (no since, floor_number 0).
 func TestGitHubRepoItemsIgnoreReleaseETag(t *testing.T) {
 	var inm []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +216,7 @@ func TestGitHubRepoItemsIgnoreReleaseETag(t *testing.T) {
 	defer srv.Close()
 	f := fetcher(t)
 	f.Cache = map[string]Validators{srv.URL + "/repos/o/r/releases?per_page=50": {ETag: `"same"`},
-		srv.URL + "/repos/o/r/issues?state=all&sort=created&direction=desc&per_page=50": {ETag: `"same"`}}
+		srv.URL + "/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100": {ETag: `"same"`}}
 	b, err := Collectors()["github_repo"].Collect(t.Context(), f, cfgJSON(t, map[string]any{"repo": "o/r", "api_url": srv.URL, "new_prs": true}), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +224,7 @@ func TestGitHubRepoItemsIgnoreReleaseETag(t *testing.T) {
 	if len(inm) != 2 || inm[0] != "" || inm[1] != "" {
 		t.Fatalf("If-None-Match sent: %q", inm)
 	}
-	if string(b) != `{"releases":null,"prs":[]}` {
+	if string(b) != `{"releases":null,"tracked_prs":{"floor_number":0,"items":[]}}` {
 		t.Fatalf("state %s", b)
 	}
 	// Boxes off, the same cache answers 304: the run is unchanged, as before 008.
@@ -231,7 +233,7 @@ func TestGitHubRepoItemsIgnoreReleaseETag(t *testing.T) {
 		t.Fatalf("boxes off: %v", err)
 	}
 	var st ReleaseState
-	if err := json.Unmarshal(b, &st); err != nil || st.PRs == nil || len(*st.PRs) != 0 || st.Issues != nil {
+	if err := json.Unmarshal(b, &st); err != nil || st.TrackedPRs == nil || len(st.TrackedPRs.Items) != 0 || st.PRs != nil || st.Issues != nil {
 		t.Fatalf("decoded %+v %v", st, err)
 	}
 }

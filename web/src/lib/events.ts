@@ -187,6 +187,8 @@ export function summarizeEvent(e: WatchEvent): EventSummary {
       };
     case "pr.opened":
       return { badge: "New PR", tone: "change", text: `${pr} opened by ${str(p.author)}`, url };
+    case "mr.opened":
+      return { badge: "New MR", tone: "change", text: `${mr} opened by ${str(p.author)}`, url };
     case "discussion.opened":
       return {
         badge: "New discussion",

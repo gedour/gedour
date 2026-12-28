@@ -52,7 +52,7 @@ type itemsUpstream struct {
 }
 
 func (u *itemsUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if strings.HasSuffix(r.URL.Path, "/issues") {
+	if strings.HasSuffix(r.URL.Path, "/issues") || strings.HasSuffix(r.URL.Path, "/pulls") {
 		if u.failIssues.Load() {
 			http.Error(w, `{"message":"boom"}`, http.StatusInternalServerError)
 			return

@@ -188,7 +188,7 @@ func TestLongIDsIgnored(t *testing.T) {
 		{"many long", many.String() + "CVE-2026-1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			e := []Event{{Subject: "v1", Payload: map[string]any{"tag": "v1", "name": "One", "url": "https://x/v1"}}}
+			e := []Event{{Type: "release.published", Subject: "v1", Payload: map[string]any{"tag": "v1", "name": "One", "url": "https://x/v1"}}}
 			WithNotes(e, map[string]string{"v1": tt.notes})
 			if got := e[0].Payload["cves"].([]string); !slices.Equal(got, []string{"CVE-2026-1"}) {
 				t.Fatalf("cves of %d", len(got))

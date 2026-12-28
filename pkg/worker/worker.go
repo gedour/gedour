@@ -85,8 +85,10 @@ type job struct {
 	id, kind, config, schedule string
 	credentialID               *string
 	// token proves the claim is still ours at finish; due is next_run_at when claimed.
-	token string
-	due   time.Time
+	token      string
+	due        time.Time
+	lastRunAt  *time.Time
+	lastStatus *string
 }
 
 // Run claims due watches until ctx ends, sleeping in between until the next is due or a change wakes it,
@@ -168,14 +170,14 @@ func (w *Worker) claim(ctx context.Context, n int) ([]job, error) {
 		FROM (SELECT id FROM watches WHERE NOT paused AND next_run_at <= $1 AND `+leaseFree+` AND `+ownerEnabled+`
 			ORDER BY next_run_at LIMIT $3 FOR UPDATE SKIP LOCKED) due
 		WHERE w.id = due.id
-		RETURNING w.id::text, w.kind, w.config::text, w.schedule, w.credential_id::text, w.claim_token::text, w.next_run_at`,
+		RETURNING w.id::text, w.kind, w.config::text, w.schedule, w.credential_id::text, w.claim_token::text, w.next_run_at, w.last_run_at, w.last_status`,
 		now, Lease.Seconds(), n)
 	if err != nil {
 		return nil, fmt.Errorf("claim: %w", err)
 	}
 	jobs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (job, error) {
 		var j job
-		err := r.Scan(&j.id, &j.kind, &j.config, &j.schedule, &j.credentialID, &j.token, &j.due)
+		err := r.Scan(&j.id, &j.kind, &j.config, &j.schedule, &j.credentialID, &j.token, &j.due, &j.lastRunAt, &j.lastStatus)
 		return j, err
 	})
 	if err != nil {
@@ -294,10 +296,22 @@ func (w *Worker) collect(ctx context.Context, j job) (json.RawMessage, *collect.
 	}); err != nil {
 		return nil, f, fmt.Errorf("load http cache: %w", err)
 	}
-	if _, ok := c.(collect.Deadman); ok {
-		err := w.pool.QueryRow(ctx, `SELECT state FROM watch_states WHERE watch_id = $1 ORDER BY id DESC LIMIT 1`, j.id).Scan(&f.Prev)
+	if _, ok := c.(collect.NeedsPrev); ok {
+		var observedAt time.Time
+		err := w.pool.QueryRow(ctx, `SELECT state, observed_at FROM watch_states WHERE watch_id = $1 ORDER BY id DESC LIMIT 1`, j.id).Scan(&f.Prev, &observedAt)
+		hasPrev := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, f, fmt.Errorf("load last state: %w", err)
+		}
+		// Subtract RunTimeout because last_run_at/observed_at is stamped at run end; after a failed run fall back to the last stored state.
+		if hasPrev {
+			if j.lastStatus != nil && *j.lastStatus == "ok" && j.lastRunAt != nil {
+				t := j.lastRunAt.Add(-w.opts.RunTimeout)
+				f.LastOKAt = &t
+			} else {
+				t := observedAt.Add(-w.opts.RunTimeout)
+				f.LastOKAt = &t
+			}
 		}
 	}
 	state, err := c.Collect(ctx, f, json.RawMessage(j.config), cred)
@@ -467,7 +481,7 @@ func (w *Worker) store(ctx context.Context, tx pgx.Tx, j job, state json.RawMess
 		if events, err = c.Diff(prev, state); err != nil {
 			return nil, err
 		}
-		events = collect.WithAdvisories(collect.WithItems(events, f.Items), f.Advisories)
+		events = collect.WithAdvisories(collect.WithStateItems(collect.WithItems(events, f.Items), f.StateItems), f.Advisories)
 		collect.WithNotes(events, f.Notes)
 	}
 	var stateID int64

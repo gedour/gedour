@@ -2,6 +2,7 @@ package notify
 
 import (
 	"encoding/json"
+	"net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,9 @@ func TestFormat(t *testing.T) {
 			"Issue #12 opened by alice", "Crash on start", "https://github.com/o/r/issues/12"},
 		{ev("pr.opened", map[string]any{"number": 12.0, "author": "alice", "title": "Fix the crash", "labels": []any{}, "url": "https://github.com/o/r/pull/12"}),
 			"PR #12 opened by alice", "Fix the crash", "https://github.com/o/r/pull/12"},
+		// 024-AC13: mr.opened mirrors pr.opened across Go and web.
+		{ev("mr.opened", map[string]any{"iid": 12.0, "author": "alice", "title": "Add cache prefix", "labels": []any{"feature"}, "url": "https://gitlab.com/g/p/-/merge_requests/12"}),
+			"MR !12 opened by alice", "Add cache prefix", "https://gitlab.com/g/p/-/merge_requests/12"},
 		// 022-AC12: advisory summaries, mirrored in web/src/lib/events.ts; the detail lists distinct patched versions.
 		{ev("advisory.published", map[string]any{"ghsa_id": "GHSA-aaaa-bbbb-cccc", "cve_id": "CVE-2026-1234", "severity": "high", "summary": "RCE in the parser",
 			"url": "https://github.com/o/r/security/advisories/GHSA-aaaa-bbbb-cccc", "vulnerabilities": []any{
@@ -156,6 +160,24 @@ func TestTelegramText(t *testing.T) {
 	long := TelegramText(Message{Title: strings.Repeat("<", 5000)})
 	if len(long) > maxTelegramLen || !strings.HasPrefix(long, "<b>&lt;") || !strings.HasSuffix(long, "</b>") {
 		t.Fatalf("long text: %d bytes", len(long))
+	}
+	// 024-AC13: mr.opened renders consistently across Telegram, Nextcloud Talk and email.
+	mrDel := Delivery{
+		Event: Event{Type: "mr.opened", Payload: map[string]any{
+			"iid": 12.0, "author": "alice", "title": "Add cache prefix", "url": "https://gitlab.com/g/p/-/merge_requests/12",
+		}},
+		Watch: Watch{Name: "gitlab-runner"},
+	}
+	mrMsg := Format(mrDel)
+	if !strings.Contains(TelegramText(mrMsg), "MR !12 opened by alice") {
+		t.Fatalf("telegram: %s", TelegramText(mrMsg))
+	}
+	if !strings.Contains(TalkText(mrMsg), "MR !12 opened by alice") {
+		t.Fatalf("talk: %s", TalkText(mrMsg))
+	}
+	mailBody, err := BuildMail(&mail.Address{Address: "gedour@example.test"}, []string{"u@example.test"}, mrMsg, time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC))
+	if err != nil || !strings.Contains(string(mailBody), "MR !12 opened by alice") {
+		t.Fatalf("email: %v %s", err, mailBody)
 	}
 }
 

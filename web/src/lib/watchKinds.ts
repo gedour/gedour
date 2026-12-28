@@ -153,6 +153,8 @@ const PROJECT: FieldSpec = {
 
 const ITEM_REQUESTS =
   "Each run then makes 1 more request: GitHub allows 60 an hour without a token.";
+const PR_REQUESTS =
+  "Opens, closes, merges and reopens of PRs opened after enabling: 1 to 5 requests per run (GitHub allows 60 an hour without a token; fine-grained private tokens need Pull requests: read).";
 const reactions = (hint: string): FieldSpec => ({
   key: "reactions",
   label: "Report reactions",
@@ -183,7 +185,7 @@ export const FIELDS: Record<WatchKind, FieldSpec[]> = {
     },
     { key: "include_prereleases", label: "Include pre-releases", type: "checkbox" },
     { key: "new_issues", label: "Report new issues", type: "checkbox", hint: ITEM_REQUESTS },
-    { key: "new_prs", label: "Report new pull requests", type: "checkbox", hint: ITEM_REQUESTS },
+    { key: "new_prs", label: "Report pull requests", type: "checkbox", hint: PR_REQUESTS },
     {
       key: "new_discussions",
       label: "Report new discussions",

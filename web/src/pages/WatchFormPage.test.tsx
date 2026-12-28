@@ -28,19 +28,21 @@ describe("WatchFormPage (new)", () => {
     expect(screen.getByText(/Not recognized/)).toBeInTheDocument();
   });
 
-  // 008-AC15: both boxes share one hint on the extra request, and reach the config.
-  it("offers the new-items boxes with the request hint", async () => {
+  // 008-AC15, 024-AC5: new_issues and new_prs have separate request hints, and both reach the config.
+  it("offers the new-items boxes with their request hints", async () => {
     const fn = mockApi({
       "/api/v1/credentials": { items: [] },
       "/api/v1/watches": () => problem(400, "x"),
     });
     renderApp("/watches/new");
     const issues = screen.getByRole("checkbox", { name: "Report new issues" });
-    const prs = screen.getByRole("checkbox", { name: "Report new pull requests" });
-    for (const box of [issues, prs]) {
-      expect(box).not.toBeChecked();
-      expect(box).toHaveAccessibleDescription(/1 more request:.*60 an hour without a token/);
-    }
+    const prs = screen.getByRole("checkbox", { name: "Report pull requests" });
+    expect(issues).not.toBeChecked();
+    expect(issues).toHaveAccessibleDescription(/1 more request:.*60 an hour without a token/);
+    expect(prs).not.toBeChecked();
+    expect(prs).toHaveAccessibleDescription(
+      /Opens, closes, merges and reopens of PRs opened after enabling.*1 to 5 requests per run.*Pull requests: read/,
+    );
     expect(screen.getAllByText(/1 more request:/)).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "Include pre-releases" })).not.toHaveAttribute(
       "aria-describedby",
@@ -69,7 +71,7 @@ describe("WatchFormPage (new)", () => {
     expect(box).not.toBeChecked();
     expect(box).toHaveAccessibleDescription(/2 to 3 more requests.*60 an hour without a token/);
     expect(
-      screen.getByRole("checkbox", { name: "Report new pull requests" }),
+      screen.getByRole("checkbox", { name: "Report pull requests" }),
     ).not.toHaveAccessibleDescription(/2 to 3/);
     await userEvent.type(screen.getByLabelText("Repository"), "a/b");
     await userEvent.click(box);
@@ -118,7 +120,7 @@ describe("WatchFormPage (new)", () => {
       "Each run then reads the advisories too: 1 more request, GitHub allows 60 an hour without a token.",
     );
     expect(
-      screen.getByRole("checkbox", { name: "Report new pull requests" }),
+      screen.getByRole("checkbox", { name: "Report pull requests" }),
     ).not.toHaveAccessibleDescription(/advisories/);
     await userEvent.type(screen.getByLabelText("Repository"), "a/b");
     await userEvent.click(box);

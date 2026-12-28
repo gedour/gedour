@@ -132,7 +132,7 @@ func (s *Sender) PushOpen(on *bool, owner string, ds ...Delivery) string {
 	if len(ds) != 1 || !readOnOpen(on) || len(s.OpenKey) == 0 || owner == "" || !LinkableURL(str(ds[0].Event.Payload["url"])) {
 		return ""
 	}
-	return "/r#" + openLink(s.OpenKey, ds[0].Event.ID, owner)
+	return "/r#" + openLink(s.OpenKey, ds[0].Event.ID, owner, false)
 }
 
 // fitPush encodes m cut to one push record: body first, then title, on rune boundaries.

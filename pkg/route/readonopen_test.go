@@ -28,7 +28,7 @@ func signedEvents(t *testing.T, s *notify.Sender, text, owner string) []int64 {
 	t.Helper()
 	var ids []int64
 	for _, m := range signedRe.FindAllStringSubmatch(text, -1) {
-		id, o, ok := s.VerifyOpen(m[1])
+		id, o, _, ok := s.VerifyOpen(m[1])
 		if !ok || o != owner {
 			t.Fatalf("link %q: %d %q %v, want owner %s", m[1], id, o, ok, owner)
 		}
@@ -76,7 +76,7 @@ func TestReadOnOpenDeliveries(t *testing.T) {
 		}
 		// The same text with the upstream URLs in place of the signed links: only the link string differs.
 		if back := signedRe.ReplaceAllStringFunc(got["-2"], func(s string) string {
-			id, _, _ := d.sender.VerifyOpen(strings.TrimSuffix(s[len("https://gedour.test/r#"):], `"`))
+			id, _, _, _ := d.sender.VerifyOpen(strings.TrimSuffix(s[len("https://gedour.test/r#"):], `"`))
 			return "https://x.test/e/" + strconv.FormatInt(id, 10) + `"`
 		}); back != got["-100123"] || strings.Contains(got["-100123"], "/r#") {
 			t.Fatalf("%s: on %q, off %q", name, got["-2"], got["-100123"])
@@ -164,8 +164,8 @@ func TestReadOnOpenWebPush(t *testing.T) {
 			if m.URL != offURL {
 				t.Fatalf("%s: on opens %q, want %q", name, m.URL, offURL)
 			}
-		} else if id, owner, ok := r.sender.VerifyOpen(strings.TrimPrefix(m.URL, "/r#")); !strings.HasPrefix(m.URL, "/r#") || !ok || id != event || owner != alice {
-			t.Fatalf("%s: on opens %q: %d %q %v", name, m.URL, id, owner, ok)
+		} else if id, owner, folded, ok := r.sender.VerifyOpen(strings.TrimPrefix(m.URL, "/r#")); !strings.HasPrefix(m.URL, "/r#") || !ok || folded || id != event || owner != alice {
+			t.Fatalf("%s: on opens %q: %d %q %v %v", name, m.URL, id, owner, folded, ok)
 		}
 		// Poll and digest tags name their channel or lead delivery: only an event's tag is shared.
 		sameTag := m.Tag == o.Tag || !strings.HasPrefix(m.Tag, "gedour-event-")
@@ -215,4 +215,49 @@ func TestReadOnOpenWebPush(t *testing.T) {
 	r.makeDue(t)
 	r.once(t, d)
 	check("digest of two", 0, "/inbox")
+}
+
+// 024-AC18: a digest or grouped poll containing 2+ events for the same PR emits an f-flagged read-on-open
+// link bound to the lead (newest) event ID and channel owner, while a single-event item stays unflagged.
+func TestReadOnOpenFoldedDeliveries(t *testing.T) {
+	e := newDigestEnv(t)
+	on := e.tgChannel(t, e.alice)
+	if _, err := e.pool.Exec(context.Background(), `UPDATE channels SET config = config || '{"chat_id": "-2", "read_on_open": true}' WHERE id = $1`, on); err != nil {
+		t.Fatal(err)
+	}
+	w := e.namedWatch(t, "org/alpha")
+	e.digestRule(t, e.alice, &w, "", on)
+	insertPR := func(typ string, payload map[string]any) int64 {
+		t.Helper()
+		var id int64
+		if err := e.pool.QueryRow(context.Background(),
+			`INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, $2, $3, gen_random_uuid()::text) RETURNING id`,
+			w, typ, payload).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	insertPR("pr.opened", map[string]any{"number": 42, "author": "alice", "url": "https://x.test/pr/42"})
+	lead := insertPR("pr.state_changed", map[string]any{"number": 42, "from": "open", "to": "merged", "url": "https://x.test/pr/42#merged"})
+	single := insertPR("pr.opened", map[string]any{"number": 99, "author": "bob", "url": "https://x.test/pr/99"})
+	routeAll(t, e.router())
+	d := e.deliverer(t, e.pool)
+	d.sender.OpenKey = openKey(t)
+	e.round(t, d)
+	msgs := e.messages()
+	if len(msgs) != 1 {
+		t.Fatalf("got %d messages, want 1", len(msgs))
+	}
+	matches := signedRe.FindAllStringSubmatch(msgs[0].Text, -1)
+	if len(matches) != 2 {
+		t.Fatalf("expected 2 signed links in %q, got %d", msgs[0].Text, len(matches))
+	}
+	id1, o1, f1, ok1 := d.sender.VerifyOpen(matches[0][1])
+	id2, o2, f2, ok2 := d.sender.VerifyOpen(matches[1][1])
+	if !ok1 || !f1 || id1 != lead || o1 != e.alice {
+		t.Errorf("folded link %q: id=%d owner=%q folded=%v ok=%v, want lead=%d folded=true", matches[0][1], id1, o1, f1, ok1, lead)
+	}
+	if !ok2 || f2 || id2 != single || o2 != e.alice {
+		t.Errorf("single link %q: id=%d owner=%q folded=%v ok=%v, want single=%d folded=false", matches[1][1], id2, o2, f2, ok2, single)
+	}
 }

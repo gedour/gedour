@@ -556,7 +556,7 @@ export interface paths {
     put?: never;
     /**
      * Mark an event read from a read-on-open link and get its upstream URL
-     * @description No session: the link's tag is the credential. Marks the item read in the inbox of the link's owner, archived items included. Every link that does not verify, or whose event the owner can no longer read, is the same 404.
+     * @description No session: the link's tag is the credential. Marks the event read in the inbox of the link's owner, archived items included; a folded link (<id>f.<owner>.<tag>) marks every unread event of the same numbered item with event_id <= id read. Every link that does not verify, or whose event the owner can no longer read, is the same 404.
      */
     post: operations["open-link"];
     delete?: never;

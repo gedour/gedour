@@ -565,8 +565,11 @@ get it. Everyone who reads a channel sees the credential's name and date.
   by time, days Monday first. A digest rule's deliveries to Telegram, Nextcloud Talk, email and Web Push
   channels wait for the rule's next time; its webhook and script channels still get each event at once. At a
   scheduled time each channel sends one message listing its due deliveries, from every digest
-  rule, grouped by watch, oldest first, cut on a whole line past the type's cap (Telegram 4096 bytes, Talk
-  31000 characters, email 256 KiB or 1000 events) with "+N more" and the inbox link. Web Push sends one
+  rule, grouped by watch, oldest first, with repeated updates of the same numbered item (`pr.*`, `mr.*`,
+  `issue.*`, `discussion.*`) folded onto one line (latest value per facet, `N comments`, `N reactions`, placed
+  at the item's oldest event), cut on a whole line past the type's cap (Telegram 4096 bytes, Talk
+  31000 characters, email 256 KiB or 1000 bullet lines) with "+N more" (counting omitted events) and the inbox
+  link. Grouped poll messages (017) apply the same per-item folding. Web Push sends one
   notification "N unread events" opening the inbox. Only events still unread in the owner's inbox are
   listed: one read or archived meanwhile ends `skipped` (shown as Skipped) with the reason, and an empty
   digest sends nothing. Silent applies. A high priority rule cannot be a digest (400). An event matched by an
@@ -587,8 +590,10 @@ get it. Everyone who reads a channel sees the credential's name and date.
   means on. Off, or without `GEDOUR_PUBLIC_URL`, messages are as without it.
 - Mark read on open: `read_on_open: true` in a Telegram, Nextcloud Talk or email channel config ("Mark read
   when I open upstream" in the channel form; absent means off) sends every upstream link of its messages
-  through `<first public URL>/r#<event id>.<owner id>.<tag>`. Opening it marks the event read in the channel
-  owner's inbox, then goes on to the upstream page; no sign-in, the signed tag is the credential. It needs
+  through `<first public URL>/r#<event id>.<owner id>.<tag>` (or `<lead event id>f.<owner id>.<tag>` for a
+  folded digest or grouped-poll bullet). Opening a single-event link marks that event read in the channel
+  owner's inbox; opening a folded link marks every unread item of that numbered item up to `lead event id`
+  read (archived items included), then goes on to the upstream page; no sign-in, the signed tag is the credential. It needs
   `GEDOUR_PUBLIC_URL`; without it messages are as with the option off. Anyone who opens the link marks the
   item read: a group chat member, any address of the `to` list, a mail sandbox that runs JavaScript. Links
   keep working after the option is turned off or the channel deleted, and stop when `GEDOUR_ENCRYPTION_KEY`
@@ -945,7 +950,8 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
 - `GET /api/openapi.json`: OpenAPI document.
 - `GET /api/v1/version`: build information.
 - `GET /r`, `GET /r.js`: the mark-read-on-open page and its script (see [Routing and channels](#routing-and-channels));
-  `POST /api/v1/open` with `{"link": "..."}`, no session: marks the item read and answers `{"url"}`, 404 for any
+  `POST /api/v1/open` with `{"link": "..."}`, no session: marks the event read (or, for an `f`-flagged folded
+  link, every unread event of that numbered item up to the lead event ID) and answers `{"url"}`, 404 for any
   link that does not verify.
 - `GET /auth/login?return_to=/path`, `GET /auth/callback`: sign-in flow. On failure both answer 303 to
   `return_to` (`/` when unknown) with `auth=unavailable` (provider or token endpoint unreachable) or

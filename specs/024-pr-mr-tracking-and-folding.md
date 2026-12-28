@@ -213,3 +213,5 @@ One migration (`00032_gitlab_project_kind.sql`): renames `gitlab_release` to `gi
 
 - Phase 2 `L1` (`test`): GitLab 5-page cap, malformed `X-Next-Page`, and cross-host `Link` via `githubTrackedPRs` not duplicated in `tracked_test.go` (pagination cap mirrors GitHub; `relLink` cross-host guard already covered in `pkg/collect/http_test.go`).
 - Phase 2 `L2` (`exotic`): `githubTrackedPRs` reads `r.header.Get("Link")` (single header line), matching pre-existing `pkg/collect/oci.go:78` and `pkg/collect/schedules.go:363`.
+- Phase 3 `L1` (`speculative`): `s.open` reads `e.payload` as a whole for both single and folded links (only runs on user clicks to `/r`, bounded by `MaxNotes`).
+- Phase 3 `L2` (`test`): `TestReadOnOpenFoldedDeliveries` drives scheduled digests through `Deliverer`; grouped polls share `SendDigest` (`pkg/route/digest.go:382`) and are covered in `TestReadOnOpenFoldedDigest`.

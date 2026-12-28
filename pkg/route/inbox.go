@@ -129,8 +129,9 @@ func (s *Service) registerInbox(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "open-link", Method: http.MethodPost, Path: "/api/v1/open",
 		Summary: "Mark an event read from a read-on-open link and get its upstream URL",
-		Description: "No session: the link's tag is the credential. Marks the item read in the inbox of the link's owner, archived " +
-			"items included. Every link that does not verify, or whose event the owner can no longer read, is the same 404.",
+		Description: "No session: the link's tag is the credential. Marks the event read in the inbox of the link's owner, archived " +
+			"items included; a folded link (<id>f.<owner>.<tag>) marks every unread event of the same numbered item with event_id <= id read. " +
+			"Every link that does not verify, or whose event the owner can no longer read, is the same 404.",
 		Tags: tags, MaxBodyBytes: 1 << 10,
 	}, s.open)
 }
@@ -152,18 +153,24 @@ type openOutput struct {
 var openEvent = ` JOIN watches w ON w.id = e.watch_id JOIN users u ON u.id = $2::uuid
 	WHERE e.id = $1 AND ` + activeOwner + ` AND ` + watch.ReadableSQL("w", "$2::uuid")
 
-// open is POST /api/v1/open (021-AC7..AC11): the link's owner, never the caller, gets the read mark.
+// open is POST /api/v1/open (021-AC7..AC11, 024-AC18..AC19): the link's owner, never the caller, gets the read mark.
 func (s *Service) open(ctx context.Context, in *openInput) (*openOutput, error) {
 	notFound := huma.Error404NotFound("this link is not valid")
 	// Security: the tag is checked before any query, so a forged link costs one HMAC and no database work.
-	id, owner, ok := s.sender.VerifyOpen(in.Body.Link)
+	id, owner, folded, ok := s.sender.VerifyOpen(in.Body.Link)
 	if !ok {
 		return nil, notFound
 	}
 	out := &openOutput{CacheControl: "no-store"}
 	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		var u *string
-		if err := tx.QueryRow(ctx, `SELECT e.payload->>'url' FROM events e`+openEvent, id, owner).Scan(&u); errors.Is(err, pgx.ErrNoRows) {
+		var (
+			u       *string
+			watchID string
+			evType  string
+			payload map[string]any
+		)
+		if err := tx.QueryRow(ctx, `SELECT e.payload->>'url', e.watch_id::text, e.type, e.payload FROM events e`+openEvent, id, owner).
+			Scan(&u, &watchID, &evType, &payload); errors.Is(err, pgx.ErrNoRows) {
 			return notFound
 		} else if err != nil {
 			return err
@@ -172,15 +179,38 @@ func (s *Service) open(ctx context.Context, in *openInput) (*openOutput, error) 
 			return notFound
 		}
 		out.Body.URL = *u
-		tag, err := tx.Exec(ctx, `UPDATE inbox_items i SET read_at = now() FROM events e`+openEvent+
-			` AND i.event_id = e.id AND i.user_id = $2::uuid AND i.read_at IS NULL`, id, owner)
-		if err != nil {
+		var updated int64
+		if kind, num, ok := notify.FoldableItem(evType, payload); folded && ok {
+			numKey := "number"
+			if kind == "mr" {
+				numKey = "iid"
+			}
+			// JSONB equality matches numeric 42/42.0 while rejecting string "42", mirroring notify.FoldableItem.
+			tag, err := tx.Exec(ctx, `UPDATE inbox_items i SET read_at = now()
+				FROM events e JOIN watches w ON w.id = e.watch_id JOIN users u ON u.id = $2::uuid
+				WHERE i.event_id = e.id AND i.user_id = $2::uuid AND i.read_at IS NULL
+				AND e.watch_id = $3::uuid AND e.id <= $1
+				AND split_part(e.type, '.', 1) = $4 AND length(e.type) > length($4) + 1
+				AND e.payload->$5 = to_jsonb($6::bigint)
+				AND `+activeOwner+` AND `+watch.ReadableSQL("w", "$2::uuid"),
+				id, owner, watchID, kind, numKey, num)
+			if err != nil {
+				return err
+			}
+			updated = tag.RowsAffected()
+		} else {
+			tag, err := tx.Exec(ctx, `UPDATE inbox_items i SET read_at = now() FROM events e`+openEvent+
+				` AND i.event_id = e.id AND i.user_id = $2::uuid AND i.read_at IS NULL`, id, owner)
+			if err != nil {
+				return err
+			}
+			updated = tag.RowsAffected()
+		}
+		if updated > 0 {
+			_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, InboxChannel, owner)
 			return err
 		}
-		if tag.RowsAffected() > 0 {
-			_, err = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, InboxChannel, owner)
-		}
-		return err
+		return nil
 	})
 	if err != nil {
 		return nil, s.fail("open-link", err)

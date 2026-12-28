@@ -23,33 +23,76 @@ type Digest struct {
 	Link bool
 	// Expiring are the owner's credentials to warn of, most pressing first (023).
 	Expiring []Expiry
-	// upstream rewrites each event's upstream URL (021 read_on_open), set by SendDigest; nil: as is.
-	upstream func(Delivery, string) string
+	// upstream rewrites each bullet's upstream URL (021, 024 read_on_open), set by SendDigest; nil: as is.
+	upstream func(Delivery, bool, string) string
+}
+
+type digestItem struct {
+	msg   Message
+	count int
 }
 
 type digestGroup struct {
 	watch string
-	msgs  []Message
+	items []digestItem
 }
 
-// groups splits ds by watch, each watch where its oldest event stands.
-func groups(ds []Delivery, upstream func(Delivery, string) string) []digestGroup {
-	var out []digestGroup
+type itemKey struct {
+	kind   string
+	number int64
+}
+
+// groups splits ds by watch, each watch where its oldest event stands, folding repeated updates of the same numbered item (024).
+func groups(ds []Delivery, upstream func(Delivery, bool, string) string) []digestGroup {
+	type rawGroup struct {
+		watch  string
+		slots  [][]Delivery
+		byItem map[itemKey]int
+	}
+	var raw []rawGroup
 	at := map[string]int{}
 	for _, d := range ds {
 		key := d.Watch.ID + "\x00" + d.Watch.Name
 		i, ok := at[key]
 		if !ok {
-			i = len(out)
+			i = len(raw)
 			at[key] = i
-			out = append(out, digestGroup{watch: oneLine(d.Watch.Name)})
+			raw = append(raw, rawGroup{watch: oneLine(d.Watch.Name), byItem: map[itemKey]int{}})
 		}
-		m := Format(d)
-		m.Summary = oneLine(m.Summary)
-		if upstream != nil {
-			m.URL = upstream(d, m.URL)
+		if kind, num, ok := FoldableItem(d.Event.Type, d.Event.Payload); ok {
+			ik := itemKey{kind: kind, number: num}
+			if pos, exists := raw[i].byItem[ik]; exists {
+				raw[i].slots[pos] = append(raw[i].slots[pos], d)
+				continue
+			}
+			raw[i].byItem[ik] = len(raw[i].slots)
 		}
-		out[i].msgs = append(out[i].msgs, m)
+		raw[i].slots = append(raw[i].slots, []Delivery{d})
+	}
+	out := make([]digestGroup, len(raw))
+	for i, g := range raw {
+		items := make([]digestItem, 0, len(g.slots))
+		for _, slot := range g.slots {
+			if len(slot) == 1 {
+				d := slot[0]
+				m := Format(d)
+				m.Summary = oneLine(m.Summary)
+				if upstream != nil {
+					m.URL = upstream(d, false, m.URL)
+				}
+				items = append(items, digestItem{msg: m, count: 1})
+				continue
+			}
+			lead := slot[len(slot)-1]
+			kind, num, _ := FoldableItem(lead.Event.Type, lead.Event.Payload)
+			m := Format(lead)
+			m.Summary = oneLine(summarizeFolded(kind, num, slot))
+			if upstream != nil {
+				m.URL = upstream(lead, true, m.URL)
+			}
+			items = append(items, digestItem{msg: m, count: len(slot)})
+		}
+		out[i] = digestGroup{watch: g.watch, items: items}
 	}
 	return out
 }
@@ -88,27 +131,29 @@ func (st digestStyle) render(dg Digest) string {
 	if top > 1 {
 		parts[top-1] += st.noticeEnd
 	}
+	totalBullets := 0
 	for _, g := range gs {
 		parts = append(parts, st.group(g.watch))
-		for _, m := range g.msgs {
-			parts = append(parts, st.item(m))
+		for _, it := range g.items {
+			parts = append(parts, st.item(it.msg))
+			totalBullets++
 		}
 	}
 	if st.footer != "" {
 		parts = append(parts, st.footer)
 	}
 	full := strings.Join(parts, st.sep)
-	if (st.limit == 0 || st.size(full) <= st.limit) && (st.maxItems == 0 || len(ds) <= st.maxItems) {
+	if (st.limit == 0 || st.size(full) <= st.limit) && (st.maxItems == 0 || totalBullets <= st.maxItems) {
 		return full
 	}
 	parts = parts[:top]
 	used := st.size(strings.Join(parts, st.sep))
 	reserve := st.size(st.sep + st.more(len(ds)))
-	listed := 0
+	bullets, listed := 0, 0
 outer:
 	for _, g := range gs {
-		for i, m := range g.msgs {
-			add := []string{st.item(m)}
+		for i, it := range g.items {
+			add := []string{st.item(it.msg)}
 			if i == 0 {
 				add = []string{st.group(g.watch), add[0]}
 			}
@@ -116,13 +161,16 @@ outer:
 			for _, a := range add {
 				n += st.size(st.sep + a)
 			}
-			if (st.limit > 0 && used+n+reserve > st.limit) || (st.maxItems > 0 && listed == st.maxItems) {
+			if (st.limit > 0 && used+n+reserve > st.limit) || (st.maxItems > 0 && bullets == st.maxItems) {
 				break outer
 			}
-			parts, used, listed = append(parts, add...), used+n, listed+1
+			parts, used, bullets, listed = append(parts, add...), used+n, bullets+1, listed+it.count
 		}
 	}
-	return strings.Join(append(parts, st.more(len(ds)-listed)), st.sep)
+	if omitted := len(ds) - listed; omitted > 0 {
+		parts = append(parts, st.more(omitted))
+	}
+	return strings.Join(parts, st.sep)
 }
 
 func (s *Sender) inboxURL() string {
@@ -191,8 +239,8 @@ const (
 	maxMailBytes  = 256 << 10
 )
 
-// MailDigest is the digest mail: the count in the subject, one line per event in the body. Its Inbox line is
-// the gedour link, so it ignores Link.
+// MailDigest is the digest mail: the count in the subject, one line per item in the body (repeated updates
+// of the same numbered item folded onto one bullet). Its Inbox line is the gedour link, so it ignores Link.
 func MailDigest(dg Digest, inbox string) Message {
 	body := digestStyle{
 		header: func(string) string { return "" },
@@ -251,8 +299,10 @@ func (s *Sender) SendDigest(ctx context.Context, ch Channel, dg Digest) error {
 	return Permanent(fmt.Errorf("digest on channel type %q", ch.Type))
 }
 
-func (s *Sender) digestUpstream(on *bool, owner string) func(Delivery, string) string {
-	return func(d Delivery, u string) string { return s.upstream(readOnOpen(on), owner, d.Event.ID, u) }
+func (s *Sender) digestUpstream(on *bool, owner string) func(Delivery, bool, string) string {
+	return func(d Delivery, folded bool, u string) string {
+		return s.upstream(readOnOpen(on), owner, d.Event.ID, folded, u)
+	}
 }
 
 // PushDigestPayload is the Web Push digest of a channel: the count as title, the first watch names as body, after the credential closest to its expiry,

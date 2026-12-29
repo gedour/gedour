@@ -363,13 +363,19 @@ func prevReleaseState(raw json.RawMessage) *ReleaseState {
 
 func githubTrackedPRs(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConfig, h http.Header, prev *ReleaseState) (*TrackedItems, map[int]Event, map[int]Event, error) {
 	var prevTracked *TrackedItems
+	var legacySet map[int]bool
 	if prev != nil {
 		switch {
 		case prev.TrackedPRs != nil:
 			prevTracked = prev.TrackedPRs
 		case prev.PRs != nil && len(*prev.PRs) > 0:
-			// Upgrade from pre-024 legacy prs list: seed floor_number so PRs opened across the upgrade still fire.
+			// Upgrade from pre-024 legacy prs list: seed floor_number so PRs opened across the upgrade still fire,
+			// and carry legacy entries still open into items so their later closes/merges are reported.
 			prevTracked = &TrackedItems{FloorNumber: slices.Max(*prev.PRs), Items: []TrackedItem{}}
+			legacySet = make(map[int]bool, len(*prev.PRs))
+			for _, n := range *prev.PRs {
+				legacySet[n] = true
+			}
 		}
 	}
 	isBaseline := prevTracked == nil
@@ -400,6 +406,13 @@ func githubTrackedPRs(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConfi
 		}
 		if next, err = nextLink(next, r.header.Get("Link")); err != nil {
 			return nil, nil, nil, err
+		}
+	}
+	if len(legacySet) > 0 {
+		for _, it := range fetched {
+			if legacySet[it.Number] && it.State == "open" {
+				prevTracked.Items = append(prevTracked.Items, TrackedItem{Number: it.Number, State: "open"})
+			}
 		}
 	}
 	tracked, opened, states := updateTrackedItems(prevTracked, fetched, "pr")
@@ -1103,7 +1116,10 @@ func diffTracked(kind, openState string, old, cur *TrackedItems, legacyOld *[]in
 			oldMap[it.Number] = it.State
 		}
 	case legacyOld != nil && len(*legacyOld) > 0:
-		oldMap = map[int]string{}
+		oldMap = make(map[int]string, len(*legacyOld))
+		for _, n := range *legacyOld {
+			oldMap[n] = openState
+		}
 	default:
 		return nil
 	}

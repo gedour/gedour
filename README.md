@@ -945,7 +945,8 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   50 old releases.
 - PR tracking on `github_repo` (`new_prs`, no migration). `new_prs` now queries `/pulls` instead of `/issues`: on
   private repositories, fine-grained GitHub tokens need `Pull requests: read`. Existing watches with a stored legacy
-  `prs` list upgrade automatically on their next run (emitting `pr.opened` for PRs numbered above the old max and
+  `prs` list upgrade automatically on their next run (emitting `pr.opened` for PRs numbered above the old max, silently
+  carrying over legacy entries still open within the fetched `/pulls` window so their later closes or merges fire, and
   tracking them going forward; an empty legacy `prs: []` baselines quietly).
 
 ## Endpoints

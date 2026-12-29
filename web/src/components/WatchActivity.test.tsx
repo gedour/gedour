@@ -363,6 +363,36 @@ describe("StatePanel", () => {
     expect(rows[0]).toHaveTextContent("releases not watched at the last successful runcurrent");
   });
 
+  // 024-AC4: gitlab_project applies releasesGap in both StateView and StateHistory.
+  it("shows releases not watched on gitlab_project when releases is off", async () => {
+    mockApi(
+      routes(
+        watch({
+          kind: "gitlab_project",
+          config: {
+            project: "g/p",
+            base_url: "https://gitlab.com",
+            releases: false,
+            new_mrs: true,
+          },
+        }),
+        {
+          "/api/v1/watches/w1/states": {
+            items: [snapshot(2, { releases: null }), snapshot(1, { releases: null })],
+          },
+        },
+      ),
+    );
+    renderApp("/watches/w1");
+    await openState();
+    expect(await screen.findByText("Releases are not watched.")).toBeInTheDocument();
+    const rows = within(screen.getByRole("list", { name: "State history" })).getAllByRole(
+      "listitem",
+    );
+    expect(rows[0]).toHaveTextContent("releases not watchedcurrent");
+    expect(rows[1]).toHaveTextContent("0 releases");
+  });
+
   it("renders a PR and an MR summary", async () => {
     mockApi(
       routes(watch({ kind: "github_pr" }), {

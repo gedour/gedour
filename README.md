@@ -307,12 +307,13 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   repository watch with a new-items or advisories box on, or releases off, reads all its lists in full: a 304 on one
   would skip the others.
 - The first run stores a baseline and emits nothing (`github_schedules` excepted, below). Each later change becomes typed events
-  (`release.published`, `release.promoted`, `issue.opened`, `pr.opened`, `discussion.opened`, `advisory.published`,
+  (`release.published`, `release.promoted`, `issue.opened`, `pr.opened`, `mr.opened`, `discussion.opened`, `advisory.published`,
   `advisory.cve_assigned`, `pr.state_changed`, `pr.draft_changed`,
   `pr.review_changed`, `pr.ci_changed`, `pr.commented`, `issue.state_changed`, `issue.labels_changed`,
   `issue.commented`, `discussion.state_changed`, `discussion.answer_changed`, `discussion.labels_changed`,
   `discussion.commented`, `issue.reacted`, `pr.reacted`, `discussion.reacted`, `mr.state_changed`, `mr.draft_changed`, `mr.approval_changed`,
-  `mr.pipeline_changed`, `tag.created`, `tag.removed`, and the `schedule.*` events below). Changing a watch's target clears its states: the next
+  `mr.pipeline_changed`, `tag.created`, `tag.removed`, and the `schedule.*` events below; `pr.state_changed` and
+  `mr.state_changed` come from both repository/project watches and single-item watches). Changing a watch's target clears its states: the next
   run is a new baseline. The last 50 states per watch are kept; events are kept.
 - `pr.commented` covers conversation comments, inline review comments and review bodies, one event per
   comment. A PR run makes 6 GitHub requests (7 past 100 conversation comments).
@@ -321,17 +322,33 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   `releases` key. Checked again after a successful run with it off, the next run takes the releases already published
   as its baseline; an uncheck then a check with no successful run between keeps the stored list, and releases published meanwhile
   fire (a stored `"releases":null` or `[]` is an empty list: the first release fires). Unchecking it with every other box off is
-  refused (400 on `releases`); `include_prereleases` keeps its value. Its boxes `new_issues` and `new_prs` (config, default `false`) add
-  `issue.opened` and `pr.opened`, one per item opened after the box is checked; each run then makes 1 more
-  request (the 50 newest issues and PRs, one list for both boxes). A run reports at most those 50: more than
-  that opened between two runs are not reported. Payload: `number`, `title`, `author`,
-  `labels` (names, `[]` without any), `url`, `created_at`. A box is not part of the target: toggling one keeps
-  the release states, but it is a config change, so on a watch with a credential only its owner may toggle it,
-  from the UI or a `manage` key. The run stores the numbers listed, one list per checked box, not the items: the first run after a
-  box is checked takes its kind as a baseline (an uncheck then a check with no run between keep the list going),
-  and an item numbered at or below the oldest one stored for its kind is not new. Checking a box makes the watch
-  due at once; items opened before that first run succeeds are in its baseline and are not reported. A paused
-  watch takes the baseline when it resumes. To follow an item once opened, add a `github_pr`, `github_issue` or `github_discussion` watch.
+  refused (400 on `releases`); `include_prereleases` keeps its value. Its box `new_issues` (config, default `false`) adds
+  `issue.opened`, one per issue opened after the box is checked; each run then makes 1 more
+  request (the 50 newest issues and PRs, `/issues`) and stores the listed issue numbers (an issue numbered at or below
+  the oldest stored is not new; that window counts issues and PRs together: when more than 50 of them open between two
+  runs, the oldest are not reported). Its box `new_prs` (config,
+  default `false`, "Report pull requests")
+  reads `/pulls?state=all&sort=updated&direction=desc&per_page=100` (1 page at baseline; up to 5 pages of 100 on
+  subsequent runs back to the last successful run, so at most 500 PRs modified between two polls are read). It emits
+  `pr.opened` for each PR opened after the box is checked and keeps it in `tracked_prs` (capped at 500 unchanged
+  entries per watch: unchanged `merged`, then `closed`, then `open`, lowest number first) so later closes, merges and
+  reopens emit `pr.state_changed` (`number`, `title`, `url`, `from`, `to`). Pre-existing PRs emit nothing. A fine-grained
+  GitHub token on a private repository needs `Pull requests: read` for `new_prs`. `issue.opened` and `pr.opened`
+  payload: `number`, `title`, `author`, `labels` (names, `[]` without any), `url`, `created_at`. A box is not part of
+  the target: toggling one keeps the release states, but it is a config change, so on a watch with a credential only
+  its owner may toggle it, from the UI or a `manage` key. The first run after a box is checked takes its kind as a
+  baseline (an uncheck then a check with no successful run between keeps the stored state going, and items opened
+  meanwhile fire). Checking a box makes the watch due at once; items opened before that first run succeeds are in its
+  baseline and are not reported. A paused watch takes the baseline when it
+  resumes. To follow reviews, CI, labels or comments of one item, add a `github_pr`, `github_issue` or `github_discussion` watch.
+- A GitLab project watch (`gitlab_project`) mirrors `github_repo` with `releases` (default `true`, stored only when
+  `false`) and `new_mrs` (default `false`, "Report merge requests"); unchecking both is refused (400 on `releases`).
+  With `new_mrs` on, releases are read unconditionally and `/merge_requests?state=all&order_by=updated_at&sort=desc&per_page=100`
+  paginates through `X-Next-Page` (1 page at baseline; up to 5 pages of 100 back to the last successful run, at most
+  500 MRs modified per poll). It emits `mr.opened` (`iid`, `title`, `author`, `labels`, `url`, `created_at`) for MRs
+  opened after enabling and tracks them in `tracked_mrs` (same 500-entry cap) so closes, merges, locks and reopens emit
+  `mr.state_changed` (`iid`, `title`, `url`, `from`, `to`). Pre-existing MRs emit nothing. To follow approvals and
+  pipelines of one MR, add a `gitlab_mr` watch.
 - The box `new_discussions` (config, default `false`) adds `discussion.opened`, one per discussion opened after the
   box is checked, with the same baseline and due-now rules (list `discussions` in the state); only a number above every stored one is new. An issue converted to a discussion keeps its number: it is skipped when that number is at or below the highest stored, and reported otherwise (a recent issue, or any conversion while the stored list is empty). Each run then
   makes 2 to 3 more requests (1 with at most one discussion): a `per_page=1` probe whose `Link` last page number
@@ -495,9 +512,10 @@ get it. Everyone who reads a channel sees the credential's name and date.
   `event.payload.body matches "(?i)breaking.change"`. On an event without them, filters read `cves` as `[]` and
   `body` as `""`; the stored and delivered payload stays as it is. So `len(event.payload.cves) == 0` and
   `event.payload.body == ""` also match non-release events: a rule meant for releases adds a check on
-  `event.type` or targets a watch. New issues, PRs and discussions carry their label names in `payload.labels`
-  (discussions add `payload.category`):
-  `"bug" in event.payload.labels`, `event.type == "pr.opened" && event.payload.author != "dependabot[bot]"`. Reaction
+  `event.type` or targets a watch. New issues, PRs, MRs and discussions carry their label names in `payload.labels`
+  (discussions add `payload.category`; MRs use `payload.iid`):
+  `"bug" in event.payload.labels`, `event.type == "pr.opened" && event.payload.author != "dependabot[bot]"`,
+  `event.type == "mr.opened" && event.payload.author != "renovate-bot"`. Reaction
   events carry their rises in `payload.added`: `event.type == "issue.reacted" && "heart" in event.payload.added`,
   `"+1" in event.payload.added && event.payload.added["+1"] >= 5` (the `in` check first: a missing kind fails the
   rule). Advisory events carry the same `cves` and `body`, plus `severity` and `cvss_score`:
@@ -551,8 +569,11 @@ get it. Everyone who reads a channel sees the credential's name and date.
   by time, days Monday first. A digest rule's deliveries to Telegram, Nextcloud Talk, email and Web Push
   channels wait for the rule's next time; its webhook and script channels still get each event at once. At a
   scheduled time each channel sends one message listing its due deliveries, from every digest
-  rule, grouped by watch, oldest first, cut on a whole line past the type's cap (Telegram 4096 bytes, Talk
-  31000 characters, email 256 KiB or 1000 events) with "+N more" and the inbox link. Web Push sends one
+  rule, grouped by watch, oldest first, with repeated updates of the same numbered item (`pr.*`, `mr.*`,
+  `issue.*`, `discussion.*`) folded onto one line (latest value per facet, `N comments`, `N reactions`, placed
+  at the item's oldest event), cut on a whole line past the type's cap (Telegram 4096 bytes, Talk
+  31000 characters, email 256 KiB or 1000 bullet lines) with "+N more" (counting omitted events) and the inbox
+  link. Grouped poll messages (017) apply the same per-item folding. Web Push sends one
   notification "N unread events" opening the inbox. Only events still unread in the owner's inbox are
   listed: one read or archived meanwhile ends `skipped` (shown as Skipped) with the reason, and an empty
   digest sends nothing. Silent applies. A high priority rule cannot be a digest (400). An event matched by an
@@ -573,8 +594,10 @@ get it. Everyone who reads a channel sees the credential's name and date.
   means on. Off, or without `GEDOUR_PUBLIC_URL`, messages are as without it.
 - Mark read on open: `read_on_open: true` in a Telegram, Nextcloud Talk or email channel config ("Mark read
   when I open upstream" in the channel form; absent means off) sends every upstream link of its messages
-  through `<first public URL>/r#<event id>.<owner id>.<tag>`. Opening it marks the event read in the channel
-  owner's inbox, then goes on to the upstream page; no sign-in, the signed tag is the credential. It needs
+  through `<first public URL>/r#<event id>.<owner id>.<tag>` (or `<lead event id>f.<owner id>.<tag>` for a
+  folded digest or grouped-poll bullet). Opening a single-event link marks that event read in the channel
+  owner's inbox; opening a folded link marks every unread item of that numbered item up to `lead event id`
+  read (archived items included), then goes on to the upstream page; no sign-in, the signed tag is the credential. It needs
   `GEDOUR_PUBLIC_URL`; without it messages are as with the option off. Anyone who opens the link marks the
   item read: a group chat member, any address of the `to` list, a mail sandbox that runs JavaScript. Links
   keep working after the option is turned off or the channel deleted, and stop when `GEDOUR_ENCRYPTION_KEY`
@@ -907,6 +930,23 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   script of the previous version that replaces a secret on a new pod clears the date. Rollback: deploy the older image
   first, then run migration 31's `Down` section, then 30's, by hand (`psql`) and delete versions 31 and 30 from
   `goose_db_version`. They erase the dates, days, notes and reminder times.
+- GitLab project watches (migration 32). `gitlab_release` becomes `gitlab_project`: saved watches and literal
+  `watch.kind` checks in rule filters are rewritten automatically. During a rolling update, pods on the older
+  image fail `gitlab_project` runs (`no collector for kind`), answer 500 to new `gitlab_release` creates, and
+  refuse `gitlab_project` config edits with 400 until replaced. User scripts comparing `watch.kind` to
+  `"gitlab_release"` are not rewritten automatically and must be updated by hand. Rollback: scale web and
+  worker to 0, run migration 32's `Down` section by hand (`psql`), delete version 32 from `goose_db_version`,
+  then deploy the older image. After a rollback, the older image refuses (400) any config edit that still sends
+  `releases` or `new_mrs`: send the config without those keys (via API, MCP or the older UI) to clean it up;
+  removing them counts as a target change on the older image, clearing `watch_states` so the next run takes a
+  fresh baseline. Images v2.5.0 and later
+  baseline a missing `releases` list quietly; images older than v2.5.0 read it as an empty list, so re-enable
+  `releases` on affected watches and let one run succeed before rolling back to them to avoid emitting up to
+  50 old releases.
+- PR tracking on `github_repo` (`new_prs`, no migration). `new_prs` now queries `/pulls` instead of `/issues`: on
+  private repositories, fine-grained GitHub tokens need `Pull requests: read`. Existing watches with a stored legacy
+  `prs` list upgrade automatically on their next run (emitting `pr.opened` for PRs numbered above the old max and
+  tracking them going forward; an empty legacy `prs: []` baselines quietly).
 
 ## Endpoints
 
@@ -916,7 +956,8 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
 - `GET /api/openapi.json`: OpenAPI document.
 - `GET /api/v1/version`: build information.
 - `GET /r`, `GET /r.js`: the mark-read-on-open page and its script (see [Routing and channels](#routing-and-channels));
-  `POST /api/v1/open` with `{"link": "..."}`, no session: marks the item read and answers `{"url"}`, 404 for any
+  `POST /api/v1/open` with `{"link": "..."}`, no session: marks the event read (or, for an `f`-flagged folded
+  link, every unread event of that numbered item up to the lead event ID) and answers `{"url"}`, 404 for any
   link that does not verify.
 - `GET /auth/login?return_to=/path`, `GET /auth/callback`: sign-in flow. On failure both answer 303 to
   `return_to` (`/` when unknown) with `auth=unavailable` (provider or token endpoint unreachable) or

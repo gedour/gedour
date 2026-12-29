@@ -118,7 +118,7 @@ func newWatch(name, kind string, cfg map[string]any) map[string]any {
 var sampleWatches = []map[string]any{
 	newWatch("Go releases", "github_repo", map[string]any{"repo": "golang/go"}),
 	newWatch("Go PR", "github_pr", map[string]any{"repo": "golang/go", "number": 1}),
-	newWatch("GitLab releases", "gitlab_release", map[string]any{"project": "gitlab-org/gitlab"}),
+	newWatch("GitLab project", "gitlab_project", map[string]any{"project": "gitlab-org/gitlab"}),
 	newWatch("GitLab MR", "gitlab_mr", map[string]any{"project": "gitlab-org/gitlab", "iid": 2}),
 	newWatch("postgres tags", "oci_tags", map[string]any{"repository": "postgres", "tag_regex": `^\d+$`}),
 }
@@ -150,7 +150,7 @@ func TestWatchCRUD(t *testing.T) {
 	for _, w := range list.Items {
 		names = append(names, w.Name)
 	}
-	if strings.Join(names, "|") != "GitLab MR|GitLab releases|Go PR|Go releases|postgres tags" {
+	if strings.Join(names, "|") != "GitLab MR|GitLab project|Go PR|Go releases|postgres tags" {
 		t.Fatalf("not sorted by name: %v", names)
 	}
 	for q, want := range map[string]int{"kind=gitlab_mr": 1, "q=go": 2, "q=GOLANG": 2, "q=100%25": 0, "limit=2": 2} {
@@ -227,6 +227,8 @@ func TestWatchValidation(t *testing.T) {
 		{"bad cron", http.MethodPost, "/api/v1/watches", map[string]any{"name": "x", "kind": "github_repo", "config": map[string]any{"repo": "a/b"}, "schedule": "61 * * * *"}, []string{"body.schedule"}},
 		{"blank name and short interval", http.MethodPost, "/api/v1/watches", map[string]any{"name": "  ", "kind": "github_repo", "config": map[string]any{"repo": "a/b"}, "schedule": "10s"}, []string{"body.schedule", "body.name"}},
 		{"unknown kind", http.MethodPost, "/api/v1/watches", newWatch("x", "rss", map[string]any{}), []string{"body.kind"}},
+		// 024-AC3: the renamed kind has no API alias.
+		{"old gitlab kind", http.MethodPost, "/api/v1/watches", newWatch("x", "gitlab_"+"release", map[string]any{"project": "a/b"}), []string{"body.kind"}},
 		{"unknown top-level field", http.MethodPost, "/api/v1/watches", map[string]any{"name": "x", "kind": "github_repo", "config": map[string]any{"repo": "a/b"}, "owner_id": "x"}, []string{"body.owner_id"}},
 		{"missing config", http.MethodPost, "/api/v1/watches", map[string]any{"name": "x", "kind": "github_repo"}, []string{"body"}},
 		{"bad credential id", http.MethodPost, "/api/v1/watches", map[string]any{"name": "x", "kind": "github_repo", "config": map[string]any{"repo": "a/b"}, "credential_id": "nope"}, []string{"body.credential_id"}},
@@ -1041,5 +1043,29 @@ func TestReleasesBoxAPI(t *testing.T) {
 	a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+w.ID, map[string]any{"config": map[string]any{"repo": "a/b", "include_prereleases": true, "releases": false, "new_issues": true}}, http.StatusOK, &w)
 	if w.Config["releases"] != false || w.Config["include_prereleases"] != true {
 		t.Fatalf("config %v", w.Config)
+	}
+
+	// 024-AC3, 024-AC4: gitlab_project accepts releases: false with new_mrs: true and refuses both boxes off on body.config.releases.
+	var oldProb problem
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("old", "gitlab_"+"release", map[string]any{"project": "a/b"}), http.StatusBadRequest, &oldProb)
+	if !slices.Equal(oldProb.locations(), []string{"body.kind"}) || len(oldProb.Errors) == 0 || !strings.Contains(oldProb.Errors[0].Message, "gitlab_project") {
+		t.Fatalf("old kind: %+v", oldProb)
+	}
+	var gl watchJSON
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("gl", "gitlab_project", map[string]any{"project": "a/b"}), http.StatusCreated, &gl)
+	for _, cfg := range []map[string]any{
+		{"project": "a/b", "releases": false},
+		{"project": "a/b", "releases": false, "new_mrs": false},
+	} {
+		var p problem
+		a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+gl.ID, map[string]any{"config": cfg}, http.StatusBadRequest, &p)
+		if !slices.Equal(p.locations(), []string{"body.config.releases"}) {
+			t.Fatalf("%v: %+v", cfg, p)
+		}
+	}
+	a.mustCall(t, alice, http.MethodPost, "/api/v1/watches", newWatch("gl-nothing", "gitlab_project", map[string]any{"project": "a/b", "releases": false}), http.StatusBadRequest, nil)
+	a.mustCall(t, alice, http.MethodPatch, "/api/v1/watches/"+gl.ID, map[string]any{"config": map[string]any{"project": "a/b", "releases": false, "new_mrs": true}}, http.StatusOK, &gl)
+	if gl.Config["releases"] != false || gl.Config["new_mrs"] != true {
+		t.Fatalf("gitlab_project config %v", gl.Config)
 	}
 }

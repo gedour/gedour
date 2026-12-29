@@ -556,7 +556,7 @@ export interface paths {
     put?: never;
     /**
      * Mark an event read from a read-on-open link and get its upstream URL
-     * @description No session: the link's tag is the credential. Marks the item read in the inbox of the link's owner, archived items included. Every link that does not verify, or whose event the owner can no longer read, is the same 404.
+     * @description No session: the link's tag is the credential. Marks the event read in the inbox of the link's owner, archived items included; a folded link (<id>f.<owner>.<tag>) marks every unread event of the same numbered item with event_id <= id read. Every link that does not verify, or whose event the owner can no longer read, is the same 404.
      */
     post: operations["open-link"];
     delete?: never;
@@ -1253,7 +1253,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -1887,7 +1887,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -2072,7 +2072,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       /** @description Error or rate-limit message of the last run, up to 1 KiB */
@@ -2111,7 +2111,7 @@ export interface components {
         | "github_issue"
         | "github_discussion"
         | "github_schedules"
-        | "gitlab_release"
+        | "gitlab_project"
         | "gitlab_mr"
         | "oci_tags";
       name: string;
@@ -4036,7 +4036,7 @@ export interface operations {
           | "github_issue"
           | "github_discussion"
           | "github_schedules"
-          | "gitlab_release"
+          | "gitlab_project"
           | "gitlab_mr"
           | "oci_tags";
         /** @description Case-insensitive match on the name or the config */

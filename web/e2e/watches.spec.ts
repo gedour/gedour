@@ -90,7 +90,7 @@ test("alice creates, edits, pauses, resumes and deletes watches of every kind", 
       ],
     },
     {
-      kind: /GitLab releases/,
+      kind: /GitLab project/,
       name: `GitLab ${t}`,
       fields: [
         ["Project path", "gitlab-org/gitlab"],

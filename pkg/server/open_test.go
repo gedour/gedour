@@ -76,6 +76,13 @@ func signLink(key []byte, id int64, owner string) string {
 	return msg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
 
+func signFoldedLink(key []byte, id int64, owner string) string {
+	msg := strconv.FormatInt(id, 10) + "f." + owner
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(msg))
+	return msg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
 // openApp is a dev app whose sender holds a key, with alice's watch, events and inbox items.
 type openApp struct {
 	*devApp
@@ -182,7 +189,7 @@ func TestReadOnOpenMarksRead(t *testing.T) {
 	a := newOpenApp(t)
 	ev := a.event(t, "https://github.com/o/r/releases/v1", true)
 	link := signLink(a.key, ev, a.alice.id)
-	if _, _, ok := a.sender.VerifyOpen(link); !ok {
+	if _, _, folded, ok := a.sender.VerifyOpen(link); !ok || folded {
 		t.Fatal("setup: signLink disagrees with the sender")
 	}
 	_, events := openStream(t, a.replica(t, time.Hour, false), a.alice)
@@ -354,5 +361,123 @@ func TestReadOnOpenOtherSession(t *testing.T) {
 	}
 	if n := a.countRows(t, `SELECT count(*) FROM inbox_items WHERE user_id = $1 AND read_at IS NULL`, bob.id); n != 1 {
 		t.Error("bob's item was marked read")
+	}
+}
+
+// 024-AC18, 024-AC19: a folded read-on-open link returns the lead event's upstream URL and marks read every
+// unread inbox item (including archived) of the owner for that (watch, item_kind, number/iid) with id <= leadID,
+// leaving newer events, other items/kinds/watches, string numbers, and other users untouched; forging "f" onto
+// a single-event link or tampering with a folded link returns 404 and marks nothing read.
+func TestReadOnOpenFolded(t *testing.T) {
+	a := newOpenApp(t)
+	bob := a.signIn(t, "bob")
+	var w2 watchJSON
+	a.mustCall(t, a.alice, http.MethodPost, "/api/v1/watches", map[string]any{
+		"name": "other", "kind": "github_repo", "config": map[string]any{"repo": "o/other"},
+	}, http.StatusCreated, &w2)
+
+	insert := func(watchID, typ string, payload map[string]any, inbox bool) int64 {
+		t.Helper()
+		var id int64
+		if err := a.pool.QueryRow(context.Background(),
+			`INSERT INTO events (watch_id, type, payload, dedup_key) VALUES ($1, $2, $3, gen_random_uuid()::text) RETURNING id`,
+			watchID, typ, payload).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if inbox {
+			a.exec(t, `INSERT INTO inbox_items (user_id, event_id) VALUES ($1, $2)`, a.alice.id, id)
+		}
+		return id
+	}
+
+	ev1 := insert(a.watch, "pr.opened", map[string]any{"number": 42, "author": "alice", "url": "https://x.test/pr/42"}, true)
+	ev2 := insert(a.watch, "pr.commented", map[string]any{"number": 42, "author": "bob", "url": "https://x.test/pr/42#c1"}, true)
+	a.exec(t, `UPDATE inbox_items SET archived_at = now() WHERE event_id = $1`, ev2)
+	ev3 := insert(a.watch, "pr.ci_changed", map[string]any{"number": 42, "to": "success"}, true)
+	a.exec(t, `UPDATE inbox_items SET read_at = '2026-01-02 03:04:05+00' WHERE event_id = $1`, ev3)
+	ev3Before := a.state(t, ev3)
+	otherPR := insert(a.watch, "pr.opened", map[string]any{"number": 99, "author": "alice", "url": "https://x.test/pr/99"}, true)
+	sameNumIssue := insert(a.watch, "issue.opened", map[string]any{"number": 42, "author": "alice", "url": "https://x.test/issues/42"}, true)
+	stringNumPR := insert(a.watch, "pr.opened", map[string]any{"number": "42", "author": "alice", "url": "https://x.test/pr/str42"}, true)
+	otherWatchPR := insert(w2.ID, "pr.opened", map[string]any{"number": 42, "author": "alice", "url": "https://x.test/other/pr/42"}, true)
+	lead := insert(a.watch, "pr.state_changed", map[string]any{"number": 42, "from": "open", "to": "merged", "url": "https://x.test/pr/42#merged"}, true)
+	future := insert(a.watch, "pr.commented", map[string]any{"number": 42, "author": "carol", "url": "https://x.test/pr/42#c2"}, true)
+	// Bob also has an inbox item for ev1/lead: alice's folded link must never touch bob's inbox.
+	a.exec(t, `INSERT INTO inbox_items (user_id, event_id) VALUES ($1, $2), ($1, $3)`, bob.id, ev1, lead)
+
+	// 024-AC19: forging "f" onto a single-event link, stripping "f" from a folded link, or tampering returns 404 and reads nothing.
+	singleLink := signLink(a.key, lead, a.alice.id)
+	singleTag := singleLink[strings.LastIndexByte(singleLink, '.')+1:]
+	foldedLink := signFoldedLink(a.key, lead, a.alice.id)
+	foldedTag := foldedLink[strings.LastIndexByte(foldedLink, '.')+1:]
+	for _, bad := range []string{
+		strconv.FormatInt(lead, 10) + "f." + a.alice.id + "." + singleTag,
+		strconv.FormatInt(lead, 10) + "." + a.alice.id + "." + foldedTag,
+		foldedLink[:len(foldedLink)-1] + "B",
+		strconv.FormatInt(lead+1, 10) + "f." + a.alice.id + "." + foldedTag,
+	} {
+		a.refused(t, linkBody(bad))
+	}
+	if s := a.state(t, ev1); s != "unread" {
+		t.Fatalf("forged link changed ev1: %s", s)
+	}
+	if s := a.state(t, lead); s != "unread" {
+		t.Fatalf("forged link changed lead: %s", s)
+	}
+
+	// 024-AC18: valid folded link marks ev1, ev2 (archived), lead read, preserves ev3's read_at, leaves others unread.
+	notified := a.listen(t)
+	a.opened(t, foldedLink, "https://x.test/pr/42#merged")
+	if got := notified(2 * time.Second); got != a.alice.id {
+		t.Errorf("pg_notify: %q, want %s", got, a.alice.id)
+	}
+	if s := a.state(t, ev1); s == "unread" || strings.Contains(s, "archived") {
+		t.Errorf("ev1: %s, want read", s)
+	}
+	if s := a.state(t, ev2); !strings.HasSuffix(s, " archived") || strings.HasPrefix(s, "unread") {
+		t.Errorf("ev2 (archived): %s, want read archived", s)
+	}
+	if s := a.state(t, ev3); s != ev3Before {
+		t.Errorf("ev3 (already read): %s, was %s", s, ev3Before)
+	}
+	if s := a.state(t, lead); s == "unread" || strings.Contains(s, "archived") {
+		t.Errorf("lead: %s, want read", s)
+	}
+	for name, id := range map[string]int64{
+		"future":       future,
+		"otherPR":      otherPR,
+		"sameNumIssue": sameNumIssue,
+		"stringNumPR":  stringNumPR,
+		"otherWatchPR": otherWatchPR,
+	} {
+		if s := a.state(t, id); s != "unread" {
+			t.Errorf("%s: %s, want unread", name, s)
+		}
+	}
+	if n := a.countRows(t, `SELECT count(*) FROM inbox_items WHERE user_id = $1 AND read_at IS NULL`, bob.id); n != 2 {
+		t.Errorf("bob's unread count: %d, want 2", n)
+	}
+
+	// MR fold uses payload.iid rather than payload.number.
+	mr1 := insert(a.watch, "mr.opened", map[string]any{"iid": 12, "author": "alice", "url": "https://gl.test/mr/12"}, true)
+	mrOther := insert(a.watch, "mr.opened", map[string]any{"iid": 13, "author": "alice", "url": "https://gl.test/mr/13"}, true)
+	mrLead := insert(a.watch, "mr.state_changed", map[string]any{"iid": 12, "from": "opened", "to": "merged", "url": "https://gl.test/mr/12#merged"}, true)
+	a.opened(t, signFoldedLink(a.key, mrLead, a.alice.id), "https://gl.test/mr/12#merged")
+	if a.state(t, mr1) == "unread" || a.state(t, mrLead) == "unread" {
+		t.Errorf("mr fold: mr1=%s mrLead=%s, want both read", a.state(t, mr1), a.state(t, mrLead))
+	}
+	if s := a.state(t, mrOther); s != "unread" {
+		t.Errorf("mrOther: %s, want unread", s)
+	}
+
+	// Non-foldable lead event with "f" flag falls back to marking only that event read.
+	rel1 := insert(a.watch, "release.published", map[string]any{"tag": "v1", "url": "https://x.test/r/v1"}, true)
+	rel2 := insert(a.watch, "release.published", map[string]any{"tag": "v2", "url": "https://x.test/r/v2"}, true)
+	a.opened(t, signFoldedLink(a.key, rel2, a.alice.id), "https://x.test/r/v2")
+	if a.state(t, rel2) == "unread" {
+		t.Errorf("rel2: still unread")
+	}
+	if a.state(t, rel1) != "unread" {
+		t.Errorf("rel1: %s, want unread", a.state(t, rel1))
 	}
 }

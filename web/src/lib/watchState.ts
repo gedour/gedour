@@ -84,7 +84,7 @@ export function stateLine(kind: WatchKind, state: unknown): string {
   if (!state || typeof state !== "object") return "empty";
   switch (kind) {
     case "github_repo":
-    case "gitlab_release": {
+    case "gitlab_project": {
       // No key: the releases box is off, which says nothing of the upstream (022).
       if (!("releases" in state)) return "releases not watched";
       const rs = (state as ReleaseState).releases ?? [];

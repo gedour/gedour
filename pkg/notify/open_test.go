@@ -41,20 +41,32 @@ func openKey(t *testing.T, b64 string) []byte {
 
 // signedURL is the /r link of event id for owner under the vector key.
 func signedURL(t *testing.T, id int64) string {
-	return "https://g.test/r#" + openLink(openKey(t, vectorEncKey), id, owner)
+	return "https://g.test/r#" + openLink(openKey(t, vectorEncKey), id, owner, false)
 }
 
-// 021-AC9: the fixed vector pins the link format; any other spelling, a tag differing only in its unused
-// bits, another key or no key does not verify.
+func signedFoldedURL(t *testing.T, id int64) string {
+	return "https://g.test/r#" + openLink(openKey(t, vectorEncKey), id, owner, true)
+}
+
+// 021-AC9, 024-AC18, 024-AC19: the fixed vector pins the link format; folded links bind the "f" flag into the
+// HMAC so forging or stripping "f", any other spelling, an unused-bit alias, another key or no key does not verify.
 func TestReadOnOpenVector(t *testing.T) {
 	s := &Sender{OpenKey: openKey(t, vectorEncKey)}
-	if got := openLink(s.OpenKey, 42, owner); got != vectorLink {
+	if got := openLink(s.OpenKey, 42, owner, false); got != vectorLink {
 		t.Fatalf("link %q, want %q", got, vectorLink)
 	}
-	if id, o, ok := s.VerifyOpen(vectorLink); !ok || id != 42 || o != owner {
-		t.Fatalf("vector: %d %q %v", id, o, ok)
+	if id, o, folded, ok := s.VerifyOpen(vectorLink); !ok || id != 42 || o != owner || folded {
+		t.Fatalf("vector: %d %q %v %v", id, o, folded, ok)
+	}
+	foldedLink := openLink(s.OpenKey, 42, owner, true)
+	if !strings.HasPrefix(foldedLink, "42f."+owner+".") || foldedLink == vectorLink {
+		t.Fatalf("folded link %q", foldedLink)
+	}
+	if id, o, folded, ok := s.VerifyOpen(foldedLink); !ok || id != 42 || o != owner || !folded {
+		t.Fatalf("folded: %d %q %v %v", id, o, folded, ok)
 	}
 	head, tag := vectorLink[:strings.LastIndexByte(vectorLink, '.')+1], vectorLink[strings.LastIndexByte(vectorLink, '.')+1:]
+	fHead, fTag := foldedLink[:strings.LastIndexByte(foldedLink, '.')+1], foldedLink[strings.LastIndexByte(foldedLink, '.')+1:]
 	if !strings.HasSuffix(tag, "Q") {
 		t.Fatalf("setup: tag %q", tag)
 	}
@@ -69,21 +81,40 @@ func TestReadOnOpenVector(t *testing.T) {
 		head + tag[:21] + "R", head + tag[:21] + "S", head + tag[:21] + "T",
 		head + "A" + tag[1:], head + tag + "A", head + tag[:21], head + tag + "=",
 		"43" + vectorLink[2:], "042" + vectorLink[2:], "+42" + vectorLink[2:], "0" + vectorLink[2:], "-42" + vectorLink[2:],
+		// 024-AC19: forging "f" onto a single-event link, stripping "f" from a folded link, or mangling the flag.
+		"42f." + owner + "." + tag,
+		"42." + owner + "." + fTag,
+		"42F." + owner + "." + fTag,
+		"42ff." + owner + "." + fTag,
+		"042f." + owner + "." + fTag,
+		"+42f." + owner + "." + fTag,
+		"-42f." + owner + "." + fTag,
+		"0f." + owner + "." + fTag,
+		"f." + owner + "." + fTag,
+		fHead + "A" + fTag[1:], fHead + fTag + "A", fHead + fTag[:21], fHead + fTag + "=",
+		"43f." + owner + "." + fTag,
+		"42f." + owner + "." + openLink(openKey(t, other), 42, owner, true)[len("42f."+owner+"."):],
 		strings.Replace(vectorLink, "6f1d", "7f1d", 1), strings.Replace(vectorLink, "6f1d2c3b", "6F1D2C3B", 1),
 		strings.Replace(vectorLink, owner, "urn:uuid:"+owner, 1), strings.Replace(vectorLink, owner, "{"+owner+"}", 1),
 		strings.Replace(vectorLink, owner, strings.ReplaceAll(owner, "-", ""), 1),
-		"42." + owner + "." + openLink(openKey(t, other), 42, owner)[len("42."+owner+"."):],
+		"42." + owner + "." + openLink(openKey(t, other), 42, owner, false)[len("42."+owner+"."):],
 		vectorLink + ".x", "#" + vectorLink, "", "..", "42..", strings.Repeat("4", 2000) + vectorLink[2:],
 	} {
-		if id, o, ok := s.VerifyOpen(bad); ok || id != 0 || o != "" {
-			t.Errorf("%q verifies: %d %q", bad, id, o)
+		if id, o, folded, ok := s.VerifyOpen(bad); ok || id != 0 || o != "" || folded {
+			t.Errorf("%q verifies: %d %q %v", bad, id, o, folded)
 		}
 	}
-	if _, _, ok := (&Sender{}).VerifyOpen(vectorLink); ok {
+	if _, _, _, ok := (&Sender{}).VerifyOpen(vectorLink); ok {
 		t.Error("a sender without a key verifies")
 	}
-	if got := openLink(nil, 42, owner); got != "" {
+	if _, _, _, ok := (&Sender{}).VerifyOpen(foldedLink); ok {
+		t.Error("a sender without a key verifies folded link")
+	}
+	if got := openLink(nil, 42, owner, false); got != "" {
 		t.Errorf("no key signs %q", got)
+	}
+	if got := openLink(nil, 42, owner, true); got != "" {
+		t.Errorf("no key signs folded %q", got)
 	}
 }
 
@@ -360,11 +391,56 @@ func TestReadOnOpenURLs(t *testing.T) {
 	}
 	// No owner id (a channel loaded without it) or event id 0: the URL as is, never a link no one can verify.
 	s := readOnOpenSender(t, public, true)
-	if got := s.upstream(true, "", 7, "https://x.test"); got != "https://x.test" {
+	if got := s.upstream(true, "", 7, false, "https://x.test"); got != "https://x.test" {
 		t.Errorf("no owner: %q", got)
 	}
-	if got := s.upstream(true, owner, 0, "https://x.test"); got != "https://x.test" {
+	if got := s.upstream(true, owner, 0, false, "https://x.test"); got != "https://x.test" {
 		t.Errorf("event 0: %q", got)
+	}
+}
+
+// 024-AC18: in digests and grouped polls with read_on_open on, folded bullets use the f-flagged link of the
+// lead (newest) event, single-event bullets keep the unflagged link, and a folded bullet whose lead has no
+// linkable URL carries no link even if an older event in the fold did.
+func TestReadOnOpenFoldedDigest(t *testing.T) {
+	w := Watch{ID: "w1", Name: "o/r"}
+	dg := Digest{Deliveries: []Delivery{
+		{ID: 1, Watch: w, Event: Event{ID: 10, Type: "pr.opened", Payload: map[string]any{"number": 42.0, "author": "alice", "url": "https://x.test/pr/42"}}},
+		{ID: 2, Watch: w, Event: Event{ID: 20, Type: "pr.state_changed", Payload: map[string]any{"number": 42.0, "from": "open", "to": "merged", "url": "https://x.test/pr/42#merged"}}},
+		{ID: 3, Watch: w, Event: Event{ID: 30, Type: "pr.opened", Payload: map[string]any{"number": 99.0, "author": "bob", "url": "https://x.test/pr/99"}}},
+	}}
+	wantFolded := signedFoldedURL(t, 20)
+	wantSingle := signedURL(t, 30)
+	for _, poll := range []bool{false, true} {
+		dg.Poll = poll
+		for _, typ := range []string{TypeTelegram, TypeNextcloudTalk} {
+			s := readOnOpenSender(t, public, true)
+			on := capture(t, s, readOnOpenChannel(typ, `,"read_on_open":true`), func(ch Channel) error { return s.SendDigest(context.Background(), ch, dg) })
+			if !strings.Contains(on, wantFolded) || !strings.Contains(on, wantSingle) || strings.Contains(on, "x.test") {
+				t.Errorf("%s poll %v on: %q", typ, poll, on)
+			}
+			off := capture(t, s, readOnOpenChannel(typ, ""), func(ch Channel) error { return s.SendDigest(context.Background(), ch, dg) })
+			if !strings.Contains(off, "https://x.test/pr/42#merged") || !strings.Contains(off, "https://x.test/pr/99") || strings.Contains(off, "/r#") {
+				t.Errorf("%s poll %v off: %q", typ, poll, off)
+			}
+		}
+		s := readOnOpenSender(t, public, true)
+		_, parts := mailed(t, s, func() error {
+			return s.SendDigest(context.Background(), readOnOpenChannel(TypeEmail, `,"read_on_open":true`), dg)
+		})
+		if !strings.Contains(parts[0], "PR #42 opened by alice, merged: "+wantFolded) || !strings.Contains(parts[0], "PR #99 opened by bob: "+wantSingle) {
+			t.Errorf("mail poll %v: %q", poll, parts[0])
+		}
+	}
+	// Lead without URL -> no link, even though the older event had one.
+	noLeadURL := Digest{Deliveries: []Delivery{
+		{ID: 1, Watch: w, Event: Event{ID: 10, Type: "pr.opened", Payload: map[string]any{"number": 42.0, "author": "alice", "url": "https://x.test/pr/42"}}},
+		{ID: 2, Watch: w, Event: Event{ID: 20, Type: "pr.state_changed", Payload: map[string]any{"number": 42.0, "from": "open", "to": "merged"}}},
+	}}
+	s := readOnOpenSender(t, public, true)
+	got := capture(t, s, readOnOpenChannel(TypeTelegram, `,"read_on_open":true`), func(ch Channel) error { return s.SendDigest(context.Background(), ch, noLeadURL) })
+	if !strings.Contains(got, "• PR #42 opened by alice, merged\n") || strings.Contains(got, "/r#") {
+		t.Errorf("no lead url: %q", got)
 	}
 }
 
@@ -417,7 +493,7 @@ func TestReadOnOpenPush(t *testing.T) {
 				}
 				continue
 			}
-			if want := "/r#" + openLink(s.OpenKey, tt.d.Event.ID, owner); m.URL != want {
+			if want := "/r#" + openLink(s.OpenKey, tt.d.Event.ID, owner, false); m.URL != want {
 				t.Errorf("%s %q: url %q, want %q", tt.name, pub, m.URL, want)
 			}
 			if b.URL = m.URL; m != b {
@@ -433,7 +509,7 @@ func TestReadOnOpenPush(t *testing.T) {
 		_ = json.Unmarshal(PushDigestPayload(one, "c1", false, s.PushOpen(&yes, owner, one.Deliveries...)), &m)
 		var b PushMessage
 		_ = json.Unmarshal(PushDigestPayload(one, "c1", false, ""), &b)
-		if want := "/r#" + openLink(s.OpenKey, 1, owner); m.URL != want || b.URL != "/inbox" {
+		if want := "/r#" + openLink(s.OpenKey, 1, owner, false); m.URL != want || b.URL != "/inbox" {
 			t.Errorf("poll %v, one event: %q, want %q", poll, m.URL, want)
 		}
 		if b.URL = m.URL; m != b {

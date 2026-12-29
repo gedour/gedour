@@ -521,7 +521,7 @@ func TestMCPManageCredentialConfig(t *testing.T) {
 		moved, reason, loc    string
 	}{
 		{"api_url", "github_repo", "github_token", map[string]any{"repo": "a/b"}, "https://gitlab.com", "known host", "body.config.api_url"},
-		{"base_url", "gitlab_release", "gitlab_token", map[string]any{"project": "a/b"}, "https://api.github.com", "known host", "body.config.base_url"},
+		{"base_url", "gitlab_project", "gitlab_token", map[string]any{"project": "a/b"}, "https://api.github.com", "known host", "body.config.base_url"},
 		// Its kind's other default: the credential is in use, so only another watch's target would do.
 		{"registry", "oci_tags", "registry_basic", map[string]any{"repository": "a/b"}, "ghcr.io", "credential", "body.credential_id"},
 		{"api_url", "github_repo", "github_token", map[string]any{"repo": "a/b"}, "https://forge.alice.example", "credential", "body.credential_id"},
@@ -702,8 +702,8 @@ func TestMCPManageKnownHosts(t *testing.T) {
 	seed(alice, "github_repo", map[string]any{"repo": "a/b", "api_url": "https://forge.alice.example"})
 	seed(alice, "github_repo", map[string]any{"repo": "a/b", "api_url": "https://ghe.alice.example/api/v3"})
 	seed(alice, "oci_tags", map[string]any{"repository": "a/b", "registry": "reg.alice.example:5000"})
-	seed(alice, "gitlab_release", map[string]any{"project": "a/b", "base_url": "https://b\u00FCcher.alice.example"})
-	seed(alice, "gitlab_release", map[string]any{"project": "a/b", "base_url": "https://xn--mnchen-3ya.alice.example"})
+	seed(alice, "gitlab_project", map[string]any{"project": "a/b", "base_url": "https://b\u00FCcher.alice.example"})
+	seed(alice, "gitlab_project", map[string]any{"project": "a/b", "base_url": "https://xn--mnchen-3ya.alice.example"})
 	seed(bob, "github_repo", map[string]any{"repo": "a/b", "api_url": "https://bob-only.example"})
 	seed(bob, "oci_tags", map[string]any{"repository": "a/b", "registry": "bob-only.example"})
 	for _, f := range []struct {
@@ -716,7 +716,7 @@ func TestMCPManageKnownHosts(t *testing.T) {
 			append(slices.Clone(urlHostCases), hostCase{"gitlab default", "https://gitlab.com", reasonKnown}, hostCase{"gitlab default, normalized", "https://GITLAB.com.:443/", reasonKnown})},
 		{"api_url", "github_pr", "api.github.com", map[string]any{"repo": "a/b", "number": 1}, map[string]any{"repo": "c/d", "number": 1},
 			[]hostCase{{"own default", "https://{default}", ""}, {"gitlab default", "https://gitlab.com", reasonKnown}, {"docker.io", "https://docker.io", reasonKnown}, {"ghcr.io", "https://ghcr.io", reasonKnown}}},
-		{"base_url", "gitlab_release", "gitlab.com", map[string]any{"project": "a/b"}, map[string]any{"project": "c/d"},
+		{"base_url", "gitlab_project", "gitlab.com", map[string]any{"project": "a/b"}, map[string]any{"project": "c/d"},
 			append(slices.Clone(urlHostCases), hostCase{"github default", "https://api.github.com", reasonKnown}, hostCase{"github default, normalized", "https://API.github.com.:443/", reasonKnown})},
 		{"base_url", "gitlab_mr", "gitlab.com", map[string]any{"project": "a/b", "iid": 1}, map[string]any{"project": "c/d", "iid": 1},
 			[]hostCase{{"own default", "https://{default}", ""}, {"github default", "https://api.github.com", reasonKnown}, {"docker.io", "https://docker.io", reasonKnown}, {"ghcr.io", "https://ghcr.io", reasonKnown}}},

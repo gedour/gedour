@@ -1,0 +1,56 @@
+[
+  {
+    "url": "https://api.github.com/repos/cli/cli/pulls/9514",
+    "html_url": "https://github.com/cli/cli/pull/9514",
+    "id": 3000009514,
+    "number": 9514,
+    "state": "open",
+    "title": "Bump github.com/spf13/cobra to 1.11.0",
+    "user": {
+      "login": "dependabot[bot]",
+      "id": 109514,
+      "type": "Bot"
+    },
+    "labels": [],
+    "created_at": "2026-11-03T06:00:05Z",
+    "updated_at": "2026-11-03T06:00:05Z",
+    "closed_at": null,
+    "merged_at": null
+  },
+  {
+    "url": "https://api.github.com/repos/cli/cli/pulls/9512",
+    "html_url": "https://github.com/cli/cli/pull/9512",
+    "id": 3000009512,
+    "number": 9512,
+    "state": "closed",
+    "title": "Add --json output to `gh cache list`",
+    "user": {
+      "login": "marisol-t",
+      "id": 109512,
+      "type": "User"
+    },
+    "labels": [],
+    "created_at": "2026-11-01T10:15:00Z",
+    "updated_at": "2026-11-02T12:00:00Z",
+    "closed_at": "2026-11-02T12:00:00Z",
+    "merged_at": "2026-11-02T12:00:00Z"
+  },
+  {
+    "url": "https://api.github.com/repos/cli/cli/pulls/9508",
+    "html_url": "https://github.com/cli/cli/pull/9508",
+    "id": 3000009508,
+    "number": 9508,
+    "state": "open",
+    "title": "Bump golang.org/x/crypto to 0.45.0",
+    "user": {
+      "login": "dependabot[bot]",
+      "id": 109508,
+      "type": "Bot"
+    },
+    "labels": [],
+    "created_at": "2026-10-28T06:00:03Z",
+    "updated_at": "2026-10-28T06:00:03Z",
+    "closed_at": null,
+    "merged_at": null
+  }
+]

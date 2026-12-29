@@ -1350,4 +1350,636 @@ describe("InboxPage", () => {
       expect(srv.fn.mock.calls.length).toBe(lists + 1);
     });
   });
+
+  describe("folding", () => {
+    const prItem = (
+      id: number,
+      type: string,
+      payload: Record<string, unknown>,
+      over: Partial<InboxItem> = {},
+    ) =>
+      inboxItem(id, {
+        event: {
+          id,
+          type,
+          occurred_at: null,
+          observed_at: over.created_at ?? new Date(Date.now() - (1000 - id) * 1000).toISOString(),
+          payload: { number: 42, url: "https://github.com/o/r/pull/42", ...payload },
+        },
+        ...over,
+      });
+
+    // 024-AC20: cross-day folding, condensed summary, singular/plural SelectionBar count, high badge and unread state.
+    it("folds cross-day updates into one stack row with condensed summary and row/event count", async () => {
+      inboxServer([
+        prItem(10, "pr.state_changed", { from: "open", to: "merged" }, { read_at: yesterday() }),
+        prItem(
+          6,
+          "pr.opened",
+          { author: "alice" },
+          { created_at: yesterday(), priority: "high", read_at: null },
+        ),
+      ]);
+      renderApp("/inbox?state=all");
+      const today = await screen.findByRole("list", { name: "Inbox, Today" });
+      expect(screen.queryByRole("list", { name: "Inbox, Yesterday" })).not.toBeInTheDocument();
+      expect(within(today).getAllByRole("listitem")).toHaveLength(1);
+      // Singular row count when 1 stack holds 2 events.
+      expect(screen.getByText("1 row (2 events)")).toBeInTheDocument();
+      const stackRow = within(today).getByRole("listitem");
+      expect(stackRow.dataset.unread).toBe("true");
+      const openBtn = within(stackRow).getByRole("button", {
+        name: /^Unread:\s*GitHub CLI releases\s*PR #42 opened by alice, merged/,
+      });
+      expect(openBtn.id).toBe("inbox-stack-w1-pr-42");
+      expect(openBtn).toHaveTextContent("High priority");
+      const toggle = within(stackRow).getByRole("button", {
+        name: "2 updates: GitHub CLI releases: PR #42 opened by alice, merged",
+      });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      // Expanding keeps the top-level row count unchanged.
+      await userEvent.click(toggle);
+      expect(screen.getByText("1 row (2 events)")).toBeInTheDocument();
+    });
+
+    // 024-AC20, 024-AC21: plural row count, expand/collapse child rows with unique IDs and no open/read side effect.
+    it("expands and collapses child rows with unique DOM IDs without opening or marking read", async () => {
+      const srv = inboxServer([
+        prItem(10, "pr.state_changed", { from: "open", to: "merged" }),
+        inboxItem(9),
+        prItem(6, "pr.opened", { author: "alice" }),
+      ]);
+      renderApp("/inbox?state=all");
+      await screen.findByText("2 rows (3 events)");
+      const toggle = screen.getByRole("button", {
+        name: "2 updates: GitHub CLI releases: PR #42 opened by alice, merged",
+      });
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      // Stack row + 2 child rows + 1 standalone row = 4 <li> items.
+      expect(rows()).toHaveLength(4);
+      // Unique DOM IDs across stack and children (including lead id=10).
+      const allIds = [...document.querySelectorAll("[id]")].map((el) => el.id);
+      expect(new Set(allIds).size).toBe(allIds.length);
+      expect(document.getElementById("inbox-stack-w1-pr-42")).toBeInTheDocument();
+      expect(document.getElementById("inbox-item-10")).toBeInTheDocument();
+      expect(document.getElementById("inbox-item-6")).toBeInTheDocument();
+
+      // Child rows omit the watch link and "Mark all from <watch> read" button.
+      const childLead = document.getElementById("inbox-item-10")?.closest("li") as HTMLElement;
+      expect(within(childLead).queryByRole("link")).not.toBeInTheDocument();
+      const childQuick = within(childLead).getByRole("group", {
+        name: "Actions: GitHub CLI releases: PR #42 merged",
+      });
+      expect(within(childQuick).getAllByRole("button")).toHaveLength(2);
+      expect(
+        within(childQuick).queryByRole("button", { name: /Mark all from/ }),
+      ).not.toBeInTheDocument();
+
+      // Neither opened nor marked read.
+      expect(screen.queryByRole("complementary", { name: /^PR #/ })).not.toBeInTheDocument();
+      expect(srv.items().every((i) => !i.read_at)).toBe(true);
+
+      await userEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(rows()).toHaveLength(2);
+    });
+
+    // 024-AC22: stack open in Unread retains children across refetch, live SSE arrival, Load more, and Mark all from watch read.
+    it("retains an open stack in Unread across refetch, live arrivals, Load more and readWatch", async () => {
+      vi.stubGlobal("EventSource", FakeEventSource);
+      let serverItems: InboxItem[] = [
+        prItem(10, "pr.commented", { author: "bob" }),
+        prItem(8, "pr.opened", { author: "alice" }),
+      ];
+      let page2: InboxItem[] = [prItem(4, "pr.ci_changed", { from: "pending", to: "success" })];
+      const nowIso = new Date().toISOString();
+      mockApi({
+        "/api/v1/inbox": (url: URL) => {
+          const unreadOnly = url.searchParams.get("state") === "unread";
+          const filter = (list: InboxItem[]) =>
+            list.filter((i) => !i.archived_at && (!unreadOnly || !i.read_at));
+          if (url.searchParams.get("cursor") === "p2") {
+            return Response.json({ items: filter(page2) });
+          }
+          return Response.json({ items: filter(serverItems), next_cursor: "p2" });
+        },
+        "/api/v1/inbox/count": () =>
+          Response.json({
+            unread: [...serverItems, ...page2].filter((i) => !i.read_at && !i.archived_at).length,
+            read: [...serverItems, ...page2].filter((i) => i.read_at && !i.archived_at).length,
+          }),
+        "/api/v1/inbox/read": (_: URL, init?: RequestInit) => {
+          const { ids } = JSON.parse(String(init?.body)) as { ids: number[] };
+          serverItems = serverItems.map((i) =>
+            ids.includes(i.id) ? { ...i, read_at: nowIso } : i,
+          );
+          page2 = page2.map((i) => (ids.includes(i.id) ? { ...i, read_at: nowIso } : i));
+          return Response.json({ updated: ids.length, unread: 0 });
+        },
+        "/api/v1/inbox/watches/w1/read": () => {
+          let updated = 0;
+          const mark = (i: InboxItem) =>
+            i.watch.id === "w1" && !i.read_at && !i.archived_at
+              ? (updated++, { ...i, read_at: nowIso })
+              : i;
+          serverItems = serverItems.map(mark);
+          page2 = page2.map(mark);
+          return Response.json({ updated, unread: 0 });
+        },
+      });
+
+      renderApp("/inbox");
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /^Unread:\s*GitHub CLI releases\s*PR #42 opened by alice, commented by bob/,
+        }),
+      );
+      act(() => FakeEventSource.last().emit("inbox", { unread: 3 }));
+      const panel = screen.getByRole("complementary", { name: "PR #42 commented by bob" });
+      await waitFor(() => expect(serverItems.every((i) => i.read_at !== null)).toBe(true));
+      // Retained in Unread even after refetch drops read items.
+      expect(within(panel).getByRole("list", { name: "Updates (2)" })).toBeInTheDocument();
+      expect(
+        within(panel)
+          .getAllByRole("button", { name: /PR #42/ })
+          .map((b) => b.textContent),
+      ).toEqual([
+        expect.stringContaining("commented by bob"),
+        expect.stringContaining("opened by alice"),
+      ]);
+
+      // Live SSE arrival for the same PR is absorbed into the open stack.
+      serverItems = [
+        prItem(12, "pr.state_changed", { from: "open", to: "merged" }),
+        ...serverItems,
+      ];
+      act(() => FakeEventSource.last().emit("inbox", { unread: 2 }));
+      const updates3 = await within(panel).findByRole("list", { name: "Updates (3)" });
+      const mergedBtn = within(updates3).getByRole("button", { name: /PR #42 merged/ });
+      await userEvent.click(mergedBtn);
+      await waitFor(() => expect(serverItems[0]?.read_at).not.toBeNull());
+      // Still retained after Unread refetch drops item 12.
+      expect(within(panel).getByRole("list", { name: "Updates (3)" })).toBeInTheDocument();
+      expect(screen.getByRole("complementary", { name: "PR #42 merged" })).toBeInTheDocument();
+
+      // Load more brings older unread item 4 into the open stack; Mark all from watch read marks it read cleanly.
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      expect(await within(panel).findByRole("list", { name: "Updates (4)" })).toBeInTheDocument();
+      expect(within(panel).getByRole("button", { name: "Mark all 4 read" })).toBeInTheDocument();
+      await userEvent.click(
+        within(panel).getByRole("button", { name: "Mark all from GitHub CLI releases read" }),
+      );
+      expect(
+        await screen.findByText("1 item from GitHub CLI releases marked read"),
+      ).toBeInTheDocument();
+      await waitFor(() =>
+        expect(
+          within(panel).getByRole("button", { name: "Mark all 4 unread" }),
+        ).toBeInTheDocument(),
+      );
+      expect(within(panel).getByRole("list", { name: "Updates (4)" })).toBeInTheDocument();
+    });
+
+    // 024-AC22: mobile dialog focuses the aria-current="true" entry of Updates (N) so the title stays visible.
+    it("focuses the current update entry when opening a stack dialog on narrow screens", async () => {
+      setMedia(WIDE, false);
+      inboxServer([
+        prItem(10, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(8, "pr.opened", { author: "alice" }),
+      ]);
+      renderApp("/inbox?state=all");
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /^Unread:\s*GitHub CLI releases\s*PR #42 opened by alice, merged/,
+        }),
+      );
+      const dialog = screen.getByRole("dialog", { name: "PR #42 merged" });
+      const updates = within(dialog).getByRole("list", { name: "Updates (2)" });
+      const current = within(updates).getByRole("button", { name: /PR #42 merged/ });
+      expect(current).toHaveAttribute("aria-current", "true");
+      expect(current).toHaveFocus();
+      expect(within(dialog).getByRole("button", { name: "Close" })).not.toHaveFocus();
+    });
+
+    // 024-AC23: mixed checkbox state (expanded, collapsed, after Load more), stack vs child actions, and Updates header group.
+    it("handles mixed selection, stack hover actions, Updates header stack actions and single child actions", async () => {
+      const items = [
+        prItem(10, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(8, "pr.commented", { author: "bob" }),
+      ];
+      const page2 = [prItem(6, "pr.opened", { author: "alice" })];
+      const all = [...items, ...page2];
+      const nowIso = new Date().toISOString();
+      const fn = mockApi({
+        "/api/v1/inbox": (url: URL) => {
+          if (url.searchParams.get("cursor") === "p2") {
+            return Response.json({ items: page2 });
+          }
+          return Response.json({ items, next_cursor: "p2" });
+        },
+        "/api/v1/inbox/read": (_: URL, init?: RequestInit) => {
+          const { ids } = JSON.parse(String(init?.body)) as { ids: number[] };
+          for (const i of all) if (ids.includes(i.id)) i.read_at = nowIso;
+          return Response.json({ updated: ids.length, unread: 0 });
+        },
+        "/api/v1/inbox/unread": (_: URL, init?: RequestInit) => {
+          const { ids } = JSON.parse(String(init?.body)) as { ids: number[] };
+          for (const i of all) if (ids.includes(i.id)) i.read_at = null;
+          return Response.json({ updated: ids.length, unread: 3 });
+        },
+        "/api/v1/inbox/archive": (_: URL, init?: RequestInit) => {
+          const { ids } = JSON.parse(String(init?.body)) as { ids: number[] };
+          for (const i of all) if (ids.includes(i.id)) i.archived_at = nowIso;
+          return Response.json({ updated: ids.length, unread: 0 });
+        },
+      });
+
+      renderApp("/inbox?state=all");
+      const expand = await screen.findByRole("button", { name: /^2 updates:/ });
+      await userEvent.click(expand);
+
+      // Select only 1 child -> stack checkbox becomes mixed with Minus icon.
+      await userEvent.click(
+        screen.getByRole("checkbox", { name: "Select: GitHub CLI releases: PR #42 merged" }),
+      );
+      const stackBox = () =>
+        within(
+          document.getElementById("inbox-stack-w1-pr-42")?.closest("li") as HTMLElement,
+        ).getByRole("checkbox");
+      expect(stackBox()).toHaveAttribute("aria-checked", "mixed");
+      expect(stackBox().querySelector("svg.lucide-minus")).toBeInTheDocument();
+
+      // Stays mixed when collapsed.
+      await userEvent.click(expand);
+      expect(stackBox()).toHaveAttribute("aria-checked", "mixed");
+      expect(stackBox().querySelector("svg.lucide-minus")).toBeInTheDocument();
+
+      // Clicking mixed selects all loaded items in the stack.
+      await userEvent.click(stackBox());
+      expect(stackBox()).toHaveAttribute("aria-checked", "true");
+
+      // Load more adds an unselected item 6 -> stack checkbox becomes mixed again.
+      await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+      await waitFor(() => expect(stackBox()).toHaveAttribute("aria-checked", "mixed"));
+      // Click selects all 3, next click deselects all 3.
+      await userEvent.click(stackBox());
+      expect(stackBox()).toHaveAttribute("aria-checked", "true");
+      await userEvent.click(stackBox());
+      expect(stackBox()).toHaveAttribute("aria-checked", "false");
+
+      // Stack row quick actions have count-aware labels and act on all 3 IDs.
+      const stackQuick = screen.getByRole("group", {
+        name: "Actions: GitHub CLI releases: PR #42 opened by alice, commented by bob, merged",
+      });
+      await userEvent.click(within(stackQuick).getByRole("button", { name: "Mark 3 as read" }));
+      await waitFor(() =>
+        expect(lastCall(fn, "/api/v1/inbox/read", "POST")?.body).toEqual({ ids: [10, 8, 6] }),
+      );
+      await waitFor(() =>
+        expect(
+          within(stackQuick).getByRole("button", { name: "Mark 3 as unread" }),
+        ).toBeInTheDocument(),
+      );
+
+      // Acting on an expanded child row acts on that event alone.
+      await userEvent.click(screen.getByRole("button", { name: /^3 updates:/ }));
+      const childQuick = screen.getByRole("group", {
+        name: "Actions: GitHub CLI releases: PR #42 commented by bob",
+      });
+      await userEvent.click(within(childQuick).getByRole("button", { name: "Mark as unread" }));
+      await waitFor(() =>
+        expect(lastCall(fn, "/api/v1/inbox/unread", "POST")?.body).toEqual({ ids: [8] }),
+      );
+
+      // Open panel: Updates (3) header carries dedicated role="group" stack actions separate from bottom single-event actions.
+      await userEvent.click(document.getElementById("inbox-item-10") as HTMLElement);
+      const panel = screen.getByRole("complementary", { name: "PR #42 merged" });
+      const stackGroup = within(panel).getByRole("group", { name: "Stack actions (3 updates)" });
+      // Polarity: item 8 is unread -> "Mark all 3 read", all unarchived -> "Archive all 3".
+      expect(
+        within(stackGroup).getByRole("button", { name: "Mark all 3 read" }),
+      ).toBeInTheDocument();
+      await userEvent.click(within(stackGroup).getByRole("button", { name: "Archive all 3" }));
+      await waitFor(() =>
+        expect(lastCall(fn, "/api/v1/inbox/archive", "POST")?.body).toEqual({ ids: [10, 8, 6] }),
+      );
+      expect(
+        within(stackGroup).getByRole("button", { name: "Unarchive all 3" }),
+      ).toBeInTheDocument();
+    });
+
+    // 024-AC23: >500 IDs split into sequential chunks of 500; partial error reverts only failed chunks.
+    it("chunks actions over 500 IDs sequentially and reverts only failed chunks", async () => {
+      const big = Array.from({ length: 501 }, (_, idx) =>
+        prItem(501 - idx, "pr.commented", { author: `u${idx}` }),
+      );
+      const sent: number[][] = [];
+      let listCalls = 0;
+      let releaseRefetch!: () => void;
+      const holdRefetch = new Promise<void>((resolve) => {
+        releaseRefetch = resolve;
+      });
+      mockApi({
+        "/api/v1/inbox": async () => {
+          if (++listCalls > 1) await holdRefetch;
+          return Response.json({
+            items: big.filter((i) => !i.read_at),
+          });
+        },
+        "/api/v1/inbox/read": (_: URL, init?: RequestInit) => {
+          const { ids } = JSON.parse(String(init?.body)) as { ids: number[] };
+          sent.push(ids);
+          if (sent.length === 1) {
+            const at = new Date().toISOString();
+            for (const i of big) if (ids.includes(i.id)) i.read_at = at;
+            return Response.json({ updated: ids.length, unread: 1 });
+          }
+          return new Response(null, { status: 500 });
+        },
+      });
+
+      renderApp("/inbox?state=unread");
+      const stackQuick = await screen.findByRole("group", {
+        name: "Actions: GitHub CLI releases: PR #42 501 comments",
+      });
+      await userEvent.click(within(stackQuick).getByRole("button", { name: "Mark 501 as read" }));
+      expect(await screen.findByText(/Could not update the inbox/)).toBeInTheDocument();
+      expect(sent.map((c) => c.length)).toEqual([500, 1]);
+      expect(sent[0]?.[0]).toBe(501);
+      expect(sent[1]).toEqual([1]);
+      // Before the refetch resolves, optimistic patches for the 500 succeeded items stay applied while
+      // only the failed chunk (id=1) is reverted.
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(document.getElementById("inbox-item-1")).toBeInTheDocument();
+      releaseRefetch();
+      await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
+      expect(rows()).toHaveLength(1);
+    });
+
+    // 024-AC24: row-keyed cursor across expand/collapse, jj e e / jj u u in Unread, e e from expanded 2- and 3-item stacks, Escape fallback and deep link.
+    it("tracks keyboard focus by row key across expand, collapse, triage and deep links", async () => {
+      const srv = inboxServer([
+        prItem(12, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(11, "pr.opened", { author: "alice" }),
+        inboxItem(10),
+        prItem(9, "pr.commented", { number: 7, author: "bob" }),
+        prItem(8, "pr.opened", { number: 7, author: "alice" }),
+        inboxItem(7),
+      ]);
+      const { unmount } = renderApp("/inbox");
+      await screen.findByText("4 rows (6 events)");
+
+      // Focus row 2 (item 10), then expand stack above it -> focus stays on item 10.
+      await userEvent.keyboard("jj");
+      expect(document.getElementById("inbox-item-10")?.closest("li")?.dataset.focused).toBe("true");
+      const expand42 = screen.getByRole("button", { name: /^2 updates:.*PR #42/ });
+      await userEvent.click(expand42);
+      expect(document.getElementById("inbox-item-10")?.closest("li")?.dataset.focused).toBe("true");
+
+      // Move up onto child 11 and collapse stack 42 -> focus moves to stack 42.
+      await userEvent.keyboard("k");
+      expect(document.getElementById("inbox-item-11")?.closest("li")?.dataset.focused).toBe("true");
+      await userEvent.click(expand42);
+      expect(document.getElementById("inbox-stack-w1-pr-42")?.closest("li")?.dataset.focused).toBe(
+        "true",
+      );
+
+      // Open collapsed stack 42, then Escape -> focus returns to inbox-stack-w1-pr-42.
+      await userEvent.click(document.getElementById("inbox-stack-w1-pr-42") as HTMLElement);
+      expect(screen.getByRole("complementary", { name: "PR #42 merged" })).toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("complementary", { name: /^PR #/ })).not.toBeInTheDocument();
+      // Stack 42 left Unread after closing panel: remaining rows are item 10, stack 7, item 7.
+      await waitFor(() => expect(document.getElementById("inbox-stack-w1-pr-42")).toBeNull());
+
+      // Reset to a fresh Unread view for jj u u and jj e e.
+      unmount();
+
+      // jj u u in Unread (mix of standalone and collapsed stack).
+      const srvU = inboxServer([
+        inboxItem(4),
+        prItem(3, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(2, "pr.opened", { author: "alice" }),
+        inboxItem(1),
+      ]);
+      const uRun = renderApp("/inbox");
+      await screen.findByText("3 rows (4 events)");
+      await userEvent.keyboard("jj");
+      expect(document.getElementById("inbox-stack-w1-pr-42")?.closest("li")?.dataset.focused).toBe(
+        "true",
+      );
+      await userEvent.keyboard("u");
+      await waitFor(() =>
+        expect(
+          srvU
+            .items()
+            .filter((i) => i.read_at)
+            .map((i) => i.id),
+        ).toEqual([3, 2]),
+      );
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-1")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      await userEvent.keyboard("u");
+      await waitFor(() =>
+        expect(
+          srvU
+            .items()
+            .filter((i) => i.read_at)
+            .map((i) => i.id),
+        ).toEqual([3, 2, 1]),
+      );
+      uRun.unmount();
+
+      // 024-AC24: u on a collapsed stack with a read lead and an unread child marks all loaded items read.
+      const srvMixedU = inboxServer([
+        prItem(15, "pr.state_changed", { from: "open", to: "merged" }, { read_at: yesterday() }),
+        prItem(14, "pr.opened", { author: "alice" }, { read_at: null }),
+      ]);
+      const mixedURun = renderApp("/inbox?state=all");
+      await screen.findByText("1 row (2 events)");
+      await userEvent.keyboard("j");
+      expect(document.getElementById("inbox-stack-w1-pr-42")?.closest("li")?.dataset.focused).toBe(
+        "true",
+      );
+      await userEvent.keyboard("u");
+      await waitFor(() =>
+        expect(
+          srvMixedU
+            .items()
+            .filter((i) => i.read_at)
+            .map((i) => i.id),
+        ).toEqual([15, 14]),
+      );
+      mixedURun.unmount();
+
+      // 024-AC20: late-routed older event (higher inbox id, lower event id/observed_at) still summarizes by event chronology.
+      inboxServer([
+        inboxItem(302, {
+          event: {
+            id: 100,
+            type: "pr.state_changed",
+            occurred_at: null,
+            observed_at: "2026-11-04T10:00:00Z",
+            payload: {
+              number: 12,
+              from: "open",
+              to: "closed",
+              url: "https://github.com/o/r/pull/12",
+            },
+          },
+        }),
+        inboxItem(301, {
+          event: {
+            id: 101,
+            type: "pr.state_changed",
+            occurred_at: null,
+            observed_at: "2026-11-04T10:05:00Z",
+            payload: {
+              number: 12,
+              from: "closed",
+              to: "open",
+              url: "https://github.com/o/r/pull/12",
+            },
+          },
+        }),
+      ]);
+      const chronoRun = renderApp("/inbox?state=all");
+      expect(await screen.findByText("PR #12 reopened")).toBeInTheDocument();
+      chronoRun.unmount();
+
+      // jj e e in Unread.
+      const srvE = inboxServer([
+        inboxItem(4),
+        prItem(3, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(2, "pr.opened", { author: "alice" }),
+        inboxItem(1),
+      ]);
+      const eRun = renderApp("/inbox");
+      await screen.findByText("3 rows (4 events)");
+      await userEvent.keyboard("jj");
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(
+          srvE
+            .items()
+            .filter((i) => i.archived_at)
+            .map((i) => i.id),
+        ).toEqual([3, 2]),
+      );
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-1")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(
+          srvE
+            .items()
+            .filter((i) => i.archived_at)
+            .map((i) => i.id),
+        ).toEqual([3, 2, 1]),
+      );
+      eRun.unmount();
+
+      // e e from a child of an expanded 2-item stack, then an expanded 3-item stack.
+      const srv2 = inboxServer([
+        prItem(20, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(19, "pr.opened", { author: "alice" }),
+        inboxItem(18),
+      ]);
+      const r2 = renderApp("/inbox?state=all");
+      await userEvent.click(await screen.findByRole("button", { name: /^2 updates:/ }));
+      await userEvent.keyboard("jj"); // stack -> child 20
+      expect(document.getElementById("inbox-item-20")?.closest("li")?.dataset.focused).toBe("true");
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(srv2.items().find((i) => i.id === 20)?.archived_at).not.toBeNull(),
+      );
+      // Stack shrank to standalone item 19, which takes focus.
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-19")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(srv2.items().find((i) => i.id === 19)?.archived_at).not.toBeNull(),
+      );
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-18")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      r2.unmount();
+
+      const srv3 = inboxServer([
+        prItem(30, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(29, "pr.commented", { author: "bob" }),
+        prItem(28, "pr.opened", { author: "alice" }),
+      ]);
+      const r3 = renderApp("/inbox?state=all");
+      await userEvent.click(await screen.findByRole("button", { name: /^3 updates:/ }));
+      await userEvent.keyboard("jj"); // stack -> child 30
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(srv3.items().find((i) => i.id === 30)?.archived_at).not.toBeNull(),
+      );
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-29")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      await userEvent.keyboard("e");
+      await waitFor(() =>
+        expect(srv3.items().find((i) => i.id === 29)?.archived_at).not.toBeNull(),
+      );
+      await waitFor(() =>
+        expect(document.getElementById("inbox-item-28")?.closest("li")?.dataset.focused).toBe(
+          "true",
+        ),
+      );
+      r3.unmount();
+
+      // Escape returns focus to inbox-stack-<key> on a collapsed stack in All tab even after focus moves into the panel.
+      inboxServer([
+        prItem(40, "pr.state_changed", { from: "open", to: "merged" }, { read_at: yesterday() }),
+        prItem(39, "pr.opened", { author: "alice" }, { read_at: yesterday() }),
+      ]);
+      const escRun = renderApp("/inbox?state=all");
+      await userEvent.click(
+        await screen.findByRole("button", {
+          name: /^GitHub CLI releases\s*PR #42 opened by alice, merged/,
+        }),
+      );
+      const escPanel = await screen.findByRole("complementary", { name: "PR #42 merged" });
+      await userEvent.click(
+        within(escPanel).getByRole("button", { name: /PR #42 opened by alice/ }),
+      );
+      expect(document.activeElement?.id).not.toBe("inbox-stack-w1-pr-42");
+      await userEvent.keyboard("{Escape}");
+      expect(document.activeElement?.id).toBe("inbox-stack-w1-pr-42");
+      escRun.unmount();
+
+      // Deep link /inbox?event=<non-lead> expands its stack and opens that event.
+      const srvLink = inboxServer([
+        prItem(50, "pr.state_changed", { from: "open", to: "merged" }),
+        prItem(49, "pr.opened", { author: "alice" }),
+      ]);
+      renderApp("/inbox?event=49");
+      const panel = await screen.findByRole("complementary", { name: "PR #42 opened by alice" });
+      expect(within(panel).getByRole("list", { name: "Updates (2)" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /^2 updates:/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await waitFor(() => expect(srvLink.items().find((i) => i.id === 49)?.read_at).not.toBeNull());
+      expect(srvLink.items().find((i) => i.id === 50)?.read_at).toBeNull();
+      expect(srv.items().length).toBe(6);
+    });
+  });
 });

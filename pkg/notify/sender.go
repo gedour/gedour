@@ -202,7 +202,7 @@ func (s *Sender) Send(ctx context.Context, ch Channel, d Delivery) error {
 			return fmt.Errorf("telegram config: %w", err)
 		}
 		msg.Gedour = s.eventURL(c.GedourLink, d.Event.ID)
-		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, msg.URL)
+		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, false, msg.URL)
 		return s.telegram(ctx, c, ch.Secret, TelegramText(msg), d.Test || d.Event.Type == TestEventType)
 	case TypeNextcloudTalk:
 		var c NextcloudTalkConfig
@@ -210,7 +210,7 @@ func (s *Sender) Send(ctx context.Context, ch Channel, d Delivery) error {
 			return fmt.Errorf("nextcloud talk config: %w", err)
 		}
 		msg.Gedour = s.eventURL(c.GedourLink, d.Event.ID)
-		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, msg.URL)
+		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, false, msg.URL)
 		return s.talk(ctx, c, ch.Secret, d.ID, TalkText(msg))
 	case TypeEmail:
 		var c EmailConfig
@@ -221,7 +221,7 @@ func (s *Sender) Send(ctx context.Context, ch Channel, d Delivery) error {
 			return errors.New("email: no SMTP server configured")
 		}
 		msg.Gedour = s.eventURL(c.GedourLink, d.Event.ID)
-		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, msg.URL)
+		msg.URL = s.upstream(readOnOpen(c.ReadOnOpen), ch.OwnerID, d.Event.ID, false, msg.URL)
 		return s.Mailer.Send(ctx, c.To, msg, s.now())
 	case TypeWebhook:
 		var c WebhookConfig

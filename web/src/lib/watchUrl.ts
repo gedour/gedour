@@ -82,7 +82,7 @@ function gitlab(u: URL, parts: string[], dotCom: boolean): Recognized | null {
   if (route[0] === "merge_requests" && iid) {
     return { kind: "gitlab_mr", config: { ...config, iid } };
   }
-  return { kind: "gitlab_release", config };
+  return { kind: "gitlab_project", config };
 }
 
 function dockerHub(parts: string[]): Recognized | null {

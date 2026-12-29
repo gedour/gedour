@@ -64,9 +64,9 @@ export const KINDS: KindInfo[] = [
     defaultSchedule: "1h",
   },
   {
-    kind: "gitlab_release",
-    label: "GitLab releases",
-    blurb: "Releases of a project, any GitLab",
+    kind: "gitlab_project",
+    label: "GitLab project",
+    blurb: "Releases and merge requests of a project, any GitLab",
     icon: Tag,
     credential: "gitlab_token",
     defaultSchedule: "15m",
@@ -153,6 +153,8 @@ const PROJECT: FieldSpec = {
 
 const ITEM_REQUESTS =
   "Each run then makes 1 more request: GitHub allows 60 an hour without a token.";
+const PR_REQUESTS =
+  "Opens, closes, merges and reopens of PRs opened after enabling: 1 to 5 requests per run (GitHub allows 60 an hour without a token; fine-grained private tokens need Pull requests: read).";
 const reactions = (hint: string): FieldSpec => ({
   key: "reactions",
   label: "Report reactions",
@@ -183,7 +185,7 @@ export const FIELDS: Record<WatchKind, FieldSpec[]> = {
     },
     { key: "include_prereleases", label: "Include pre-releases", type: "checkbox" },
     { key: "new_issues", label: "Report new issues", type: "checkbox", hint: ITEM_REQUESTS },
-    { key: "new_prs", label: "Report new pull requests", type: "checkbox", hint: ITEM_REQUESTS },
+    { key: "new_prs", label: "Report pull requests", type: "checkbox", hint: PR_REQUESTS },
     {
       key: "new_discussions",
       label: "Report new discussions",
@@ -252,7 +254,23 @@ export const FIELDS: Record<WatchKind, FieldSpec[]> = {
     },
     GITHUB_API,
   ],
-  gitlab_release: [GITLAB_URL, PROJECT],
+  gitlab_project: [
+    GITLAB_URL,
+    PROJECT,
+    {
+      key: "releases",
+      label: "Report releases",
+      type: "checkbox",
+      hint: "Unchecked, each run makes 1 request less",
+      defaultOn: true,
+    },
+    {
+      key: "new_mrs",
+      label: "Report merge requests",
+      type: "checkbox",
+      hint: "Opens, closes, merges and reopens of MRs opened after enabling: 1 to 5 requests per run.",
+    },
+  ],
   gitlab_mr: [
     GITLAB_URL,
     PROJECT,
@@ -330,8 +348,10 @@ export function targetSummary(w: Pick<Watch, "kind" | "config">): string {
       return `${c.repo} #${c.number}`;
     case "github_schedules":
       return `${c.repo} schedules`;
-    case "gitlab_release":
-      return `${c.project} releases`;
+    case "gitlab_project":
+      return c.new_mrs === true || c.releases === false
+        ? String(c.project)
+        : `${c.project} releases`;
     case "gitlab_mr":
       return `${c.project} !${c.iid}`;
     case "oci_tags": {
@@ -369,8 +389,8 @@ export function upstreamPage(w: Pick<Watch, "kind" | "config">): string | null {
     case "github_schedules":
       url = `${githubWeb(s("api_url"))}/${s("repo")}/actions`;
       break;
-    case "gitlab_release":
-      url = `${s("base_url")}/${s("project")}/-/releases`;
+    case "gitlab_project":
+      url = `${s("base_url")}/${s("project")}`;
       break;
     case "gitlab_mr":
       url = `${s("base_url")}/${s("project")}/-/merge_requests/${s("iid")}`;
@@ -399,7 +419,7 @@ const DEFAULT_TARGET: Record<WatchKind, [field: string, fallback: string]> = {
   github_issue: ["api_url", "https://api.github.com"],
   github_discussion: ["api_url", "https://api.github.com"],
   github_schedules: ["api_url", "https://api.github.com"],
-  gitlab_release: ["base_url", "https://gitlab.com"],
+  gitlab_project: ["base_url", "https://gitlab.com"],
   gitlab_mr: ["base_url", "https://gitlab.com"],
   oci_tags: ["registry", "docker.io"],
 };

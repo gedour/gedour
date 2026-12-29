@@ -39,7 +39,7 @@ func TestReleaseStateBytes(t *testing.T) {
 	defer empty.Close()
 	for kind, cfg := range map[string]map[string]any{
 		"github_repo":    {"repo": "o/r", "api_url": empty.URL},
-		"gitlab_release": {"project": "g/p", "base_url": empty.URL},
+		"gitlab_project": {"project": "g/p", "base_url": empty.URL},
 	} {
 		b, err := Collectors()[kind].Collect(t.Context(), fetcher(t), cfgJSON(t, cfg), nil)
 		if err != nil || string(b) != `{"releases":null}` {
@@ -59,8 +59,8 @@ func TestReleaseStateBytes(t *testing.T) {
 	}
 }
 
-// 022-AC15: only an absent releases key is a baseline; a stored null or [] is an empty list whose first release
-// fires, on github_repo and gitlab_release.
+// 022-AC15, 024-AC4: only an absent releases key is a baseline; a stored null or [] is an empty list whose first release
+// fires, on github_repo and gitlab_project.
 func TestReleasesBaseline(t *testing.T) {
 	encode := func(s ReleaseState, err error) []byte {
 		t.Helper()
@@ -71,7 +71,7 @@ func TestReleasesBaseline(t *testing.T) {
 		return b
 	}
 	gh := encode(normalizeGitHubReleases(testupstream.Fixture("github_repo", "a"), true))
-	gl := encode(normalizeGitLabReleases(testupstream.Fixture("gitlab_release", "a")))
+	gl := encode(normalizeGitLabReleases(testupstream.Fixture("gitlab_project", "a")))
 	for _, tt := range []struct {
 		kind, old string
 		cur       []byte
@@ -82,8 +82,9 @@ func TestReleasesBaseline(t *testing.T) {
 		{"github_repo", `{"releases":null}`, gh, true},
 		{"github_repo", `{"releases":[]}`, gh, true},
 		{"github_repo", `{"releases":null,"issues":[1]}`, gh, true},
-		{"gitlab_release", `{"releases":null}`, gl, true},
-		{"gitlab_release", `{"releases":[]}`, gl, true},
+		{"gitlab_project", `{}`, gl, false},
+		{"gitlab_project", `{"releases":null}`, gl, true},
+		{"gitlab_project", `{"releases":[]}`, gl, true},
 	} {
 		ev, err := Collectors()[tt.kind].Diff(json.RawMessage(tt.old), tt.cur)
 		if err != nil {
@@ -98,7 +99,46 @@ func TestReleasesBaseline(t *testing.T) {
 	if ev, err := Collectors()["github_repo"].Diff(gh, json.RawMessage(`{"issues":[1]}`)); err != nil || len(ev) != 0 {
 		t.Fatalf("releases unchecked: %v %v", summary(t, ev), err)
 	}
+	if ev, err := Collectors()["gitlab_project"].Diff(gl, json.RawMessage(`{}`)); err != nil || len(ev) != 0 {
+		t.Fatalf("gitlab releases unchecked: %v %v", summary(t, ev), err)
+	}
 	if !strings.Contains(string(gh), `"releases":[`) {
 		t.Fatalf("fixture state %s", gh)
+	}
+}
+
+// 024-AC4, 024-AC11: gitlab_project skips /releases when releases is false (still reading /merge_requests), and reads
+// /releases unconditionally when new_mrs is on.
+func TestGitLabProjectReleasesBox(t *testing.T) {
+	rec := &advisoryRecorder{up: testupstream.New()}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+
+	f := fetcher(t)
+	b, err := Collectors()["gitlab_project"].Collect(t.Context(), f, cfgJSON(t, map[string]any{
+		"base_url": srv.URL, "project": "gitlab-org/gitlab-runner", "releases": false, "new_mrs": true,
+	}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rec.paths, []string{"/api/v4/projects/gitlab-org/gitlab-runner/merge_requests "}) ||
+		string(b) != `{"tracked_mrs":{"since":"2026-11-01T10:15:00Z","floor_number":7764,"items":[]}}` || f.Notes != nil {
+		t.Fatalf("releases off: paths %v state %s notes %v", rec.paths, b, f.Notes)
+	}
+
+	// With new_mrs on and releases on, a cached ETag must not produce a 304.
+	rec.paths = nil
+	f2 := fetcher(t)
+	f2.Cache = map[string]Validators{srv.URL + "/api/v4/projects/gitlab-org%2Fgitlab-runner/releases?per_page=50": {ETag: `"x"`}}
+	if _, err := Collectors()["gitlab_project"].Collect(t.Context(), f2, cfgJSON(t, map[string]any{
+		"base_url": srv.URL, "project": "gitlab-org/gitlab-runner", "new_mrs": true,
+	}), nil); err != nil {
+		t.Fatalf("new_mrs on: %v", err)
+	}
+	if !slices.Equal(rec.paths, []string{
+		"/api/v4/projects/gitlab-org/gitlab-runner/releases ",
+		"/api/v4/projects/gitlab-org/gitlab-runner/merge_requests ",
+	}) || f2.Notes == nil {
+		t.Fatalf("new_mrs on: paths %v notes %v", rec.paths, f2.Notes != nil)
 	}
 }

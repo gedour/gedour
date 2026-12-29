@@ -1,6 +1,13 @@
-import type { WatchEvent } from "@/types/api";
+import type { InboxItem, WatchEvent } from "@/types/api";
 
 export type EventTone = "release" | "change" | "good" | "bad" | "neutral";
+export type FoldableKind = "pr" | "mr" | "issue" | "discussion";
+
+export interface FoldableKey {
+  kind: FoldableKind;
+  number: number;
+  key: string;
+}
 
 export interface EventSummary {
   /** Short type label for the badge, e.g. "Published". */
@@ -187,6 +194,8 @@ export function summarizeEvent(e: WatchEvent): EventSummary {
       };
     case "pr.opened":
       return { badge: "New PR", tone: "change", text: `${pr} opened by ${str(p.author)}`, url };
+    case "mr.opened":
+      return { badge: "New MR", tone: "change", text: `${mr} opened by ${str(p.author)}`, url };
     case "discussion.opened":
       return {
         badge: "New discussion",
@@ -314,6 +323,208 @@ export function summarizeEvent(e: WatchEvent): EventSummary {
     default:
       return { badge: e.type, tone: "neutral", text: e.type, url };
   }
+}
+
+function intVal(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : 0;
+}
+
+function reactionParts(p: Record<string, unknown>): string[] {
+  const added =
+    p.added && typeof p.added === "object" ? (p.added as Record<string, unknown>) : undefined;
+  if (!added) return [];
+  const parts: string[] = [];
+  for (const [k, emoji] of REACTIONS) {
+    const n = intVal(added[k]);
+    if (n > 0) parts.push(`+${n} ${emoji}`);
+  }
+  return parts;
+}
+
+function reactionSum(p: Record<string, unknown>): number {
+  const added =
+    p.added && typeof p.added === "object" ? (p.added as Record<string, unknown>) : undefined;
+  if (!added) return 0;
+  let total = 0;
+  for (const v of Object.values(added)) {
+    const n = intVal(v);
+    if (n > 0) total += n;
+  }
+  return total;
+}
+
+function foldableEvent(
+  event: Pick<WatchEvent, "type" | "payload">,
+): { kind: FoldableKind; number: number } | null {
+  const dot = event.type.indexOf(".");
+  if (dot <= 0 || dot === event.type.length - 1) return null;
+  const prefix = event.type.slice(0, dot);
+  let field: "number" | "iid";
+  if (prefix === "pr" || prefix === "issue" || prefix === "discussion") {
+    field = "number";
+  } else if (prefix === "mr") {
+    field = "iid";
+  } else {
+    return null;
+  }
+  const n = event.payload[field];
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n <= 0) return null;
+  return { kind: prefix, number: n };
+}
+
+/**
+ * Returns the folding identity for numbered item events (pr/mr/issue/discussion), or null for
+ * events that never fold. Mirrors pkg/notify/message.go FoldableItem.
+ */
+export function foldableItemKey(
+  watchId: string,
+  event: Pick<WatchEvent, "type" | "payload">,
+): FoldableKey | null {
+  const info = foldableEvent(event);
+  if (!info) return null;
+  return { kind: info.kind, number: info.number, key: `${watchId}-${info.kind}-${info.number}` };
+}
+
+function itemLabel(kind: FoldableKind, num: number): string {
+  switch (kind) {
+    case "pr":
+      return `PR #${num}`;
+    case "mr":
+      return `MR !${num}`;
+    case "issue":
+      return `Issue #${num}`;
+    case "discussion":
+      return `Discussion #${num}`;
+  }
+}
+
+function foldClause(e: WatchEvent): string {
+  const p = e.payload;
+  const from = str(p.from);
+  const to = str(p.to);
+  switch (e.type) {
+    case "pr.opened":
+    case "mr.opened":
+    case "issue.opened":
+    case "discussion.opened":
+      return `opened by ${str(p.author)}`;
+    case "pr.state_changed":
+    case "mr.state_changed":
+      return transition(from, to);
+    case "issue.state_changed":
+    case "discussion.state_changed": {
+      const t = transition(from, to);
+      const r = str(p.state_reason);
+      return t === "closed" && r !== "" ? `${t} (${r.replaceAll("_", " ")})` : t;
+    }
+    case "pr.draft_changed":
+    case "mr.draft_changed":
+      return p.to === true ? "converted to draft" : "marked ready for review";
+    case "pr.review_changed":
+      return `review: ${REVIEW[to] ?? to}`;
+    case "pr.ci_changed":
+      return `CI ${CI[to] ?? to}`;
+    case "mr.approval_changed": {
+      const a = (p.to && typeof p.to === "object" ? p.to : {}) as Approvals;
+      const count = plural(intVal(a.count), "approval");
+      return a.approved === true ? `approved (${count})` : `not approved (${count})`;
+    }
+    case "mr.pipeline_changed":
+      return `pipeline ${to}`;
+    case "issue.labels_changed":
+    case "discussion.labels_changed": {
+      const names = Array.isArray(p.to) ? p.to.map(str) : [];
+      return names.length === 0 ? "labels (none)" : `labels (${names.join(", ")})`;
+    }
+    case "discussion.answer_changed":
+      return to === "" ? "answer removed" : "answer chosen";
+    default:
+      return e.type;
+  }
+}
+
+/**
+ * Condenses a newest-first stack of events for one item into "<Item label> <clauses>", matching
+ * pkg/notify/message.go summarizeFolded. Single-item input falls back to summarizeEvent().text.
+ */
+export function summarizeFoldedItem(items: Pick<InboxItem, "event">[]): string {
+  const first = items[0];
+  if (!first) return "";
+  if (items.length === 1) return summarizeEvent(first.event).text;
+  const info = foldableEvent(first.event);
+  if (!info) return summarizeEvent(first.event).text;
+
+  const byKey = new Map<string, number>();
+  const clauses: { pos: number; text: string }[] = [];
+  const set = (key: string, pos: number, text: string) => {
+    const idx = byKey.get(key);
+    if (idx !== undefined) {
+      const existing = clauses[idx];
+      if (existing) {
+        existing.pos = pos;
+        existing.text = text;
+      }
+      return;
+    }
+    byKey.set(key, clauses.length);
+    clauses.push({ pos, text });
+  };
+
+  let comments = 0;
+  let reacts = 0;
+  let reactTotal = 0;
+  // Match Go digests (ORDER BY e.observed_at, e.id); reverse first so ties keep oldest-first arrival order.
+  const chrono = [...items].reverse().sort((a, b) => {
+    const ta = Date.parse(a.event.observed_at);
+    const tb = Date.parse(b.event.observed_at);
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return ta - tb;
+    if (a.event.observed_at !== b.event.observed_at) {
+      return a.event.observed_at.localeCompare(b.event.observed_at);
+    }
+    return a.event.id - b.event.id;
+  });
+  for (let i = 0; i < chrono.length; i++) {
+    const entry = chrono[i];
+    if (!entry) continue;
+    const e = entry.event;
+    switch (e.type) {
+      case "pr.commented":
+      case "mr.commented":
+      case "issue.commented":
+      case "discussion.commented":
+        comments++;
+        if (comments === 1) {
+          if (e.type === "discussion.commented" && str(e.payload.reply_to) !== "") {
+            set("commented", i, `reply by ${str(e.payload.author)}`);
+          } else {
+            set("commented", i, `commented by ${str(e.payload.author)}`);
+          }
+        } else {
+          set("commented", i, plural(comments, "comment"));
+        }
+        break;
+      case "pr.reacted":
+      case "mr.reacted":
+      case "issue.reacted":
+      case "discussion.reacted":
+        reacts++;
+        reactTotal += reactionSum(e.payload);
+        if (reacts === 1) {
+          const parts = reactionParts(e.payload);
+          if (parts.length > 0) set("reacted", i, parts.join(" "));
+          else if (reactTotal > 0) set("reacted", i, plural(reactTotal, "reaction"));
+          else set("reacted", i, "reacted");
+        } else {
+          set("reacted", i, plural(reactTotal, "reaction"));
+        }
+        break;
+      default:
+        set(e.type, i, foldClause(e));
+        break;
+    }
+  }
+  clauses.sort((a, b) => a.pos - b.pos);
+  return `${itemLabel(info.kind, info.number)} ${clauses.map((c) => c.text).join(", ")}`;
 }
 
 export const TONE_CLASS: Record<EventTone, string> = {

@@ -28,19 +28,21 @@ describe("WatchFormPage (new)", () => {
     expect(screen.getByText(/Not recognized/)).toBeInTheDocument();
   });
 
-  // 008-AC15: both boxes share one hint on the extra request, and reach the config.
-  it("offers the new-items boxes with the request hint", async () => {
+  // 008-AC15, 024-AC5: new_issues and new_prs have separate request hints, and both reach the config.
+  it("offers the new-items boxes with their request hints", async () => {
     const fn = mockApi({
       "/api/v1/credentials": { items: [] },
       "/api/v1/watches": () => problem(400, "x"),
     });
     renderApp("/watches/new");
     const issues = screen.getByRole("checkbox", { name: "Report new issues" });
-    const prs = screen.getByRole("checkbox", { name: "Report new pull requests" });
-    for (const box of [issues, prs]) {
-      expect(box).not.toBeChecked();
-      expect(box).toHaveAccessibleDescription(/1 more request:.*60 an hour without a token/);
-    }
+    const prs = screen.getByRole("checkbox", { name: "Report pull requests" });
+    expect(issues).not.toBeChecked();
+    expect(issues).toHaveAccessibleDescription(/1 more request:.*60 an hour without a token/);
+    expect(prs).not.toBeChecked();
+    expect(prs).toHaveAccessibleDescription(
+      /Opens, closes, merges and reopens of PRs opened after enabling.*1 to 5 requests per run.*Pull requests: read/,
+    );
     expect(screen.getAllByText(/1 more request:/)).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "Include pre-releases" })).not.toHaveAttribute(
       "aria-describedby",
@@ -69,7 +71,7 @@ describe("WatchFormPage (new)", () => {
     expect(box).not.toBeChecked();
     expect(box).toHaveAccessibleDescription(/2 to 3 more requests.*60 an hour without a token/);
     expect(
-      screen.getByRole("checkbox", { name: "Report new pull requests" }),
+      screen.getByRole("checkbox", { name: "Report pull requests" }),
     ).not.toHaveAccessibleDescription(/2 to 3/);
     await userEvent.type(screen.getByLabelText("Repository"), "a/b");
     await userEvent.click(box);
@@ -118,7 +120,7 @@ describe("WatchFormPage (new)", () => {
       "Each run then reads the advisories too: 1 more request, GitHub allows 60 an hour without a token.",
     );
     expect(
-      screen.getByRole("checkbox", { name: "Report new pull requests" }),
+      screen.getByRole("checkbox", { name: "Report pull requests" }),
     ).not.toHaveAccessibleDescription(/advisories/);
     await userEvent.type(screen.getByLabelText("Repository"), "a/b");
     await userEvent.click(box);
@@ -268,13 +270,48 @@ describe("WatchFormPage (new)", () => {
     });
   });
 
+  // 024-AC5: pasting a GitLab project or releases URL picks gitlab_project with releases and merge requests boxes.
+  it("picks GitLab project from a pasted URL and offers its boxes", async () => {
+    const fn = mockApi({
+      "/api/v1/credentials": { items: [] },
+      "/api/v1/watches": () => problem(400, "x"),
+    });
+    renderApp("/watches/new");
+    const paste = screen.getByLabelText(/Paste a URL/);
+    await userEvent.type(paste, "https://gitlab.com/group/project");
+    expect(kindCard("GitLab project")).toBeChecked();
+    expect(screen.getByLabelText("Project path")).toHaveValue("group/project");
+
+    await userEvent.clear(paste);
+    await userEvent.type(paste, "https://gitlab.com/group/project/-/releases");
+    expect(kindCard("GitLab project")).toBeChecked();
+
+    const releases = screen.getByRole("checkbox", { name: "Report releases" });
+    const mrs = screen.getByRole("checkbox", { name: "Report merge requests" });
+    expect(releases).toBeChecked();
+    expect(releases).toHaveAccessibleDescription("Unchecked, each run makes 1 request less");
+    expect(mrs).not.toBeChecked();
+    expect(mrs).toHaveAccessibleDescription(
+      "Opens, closes, merges and reopens of MRs opened after enabling: 1 to 5 requests per run.",
+    );
+
+    await userEvent.click(releases);
+    await userEvent.click(mrs);
+    await userEvent.click(screen.getByRole("button", { name: "Create watch" }));
+    await waitFor(() => expect(lastCall(fn, "/api/v1/watches", "POST")).toBeDefined());
+    expect(lastCall(fn, "/api/v1/watches", "POST")?.body).toMatchObject({
+      kind: "gitlab_project",
+      config: { project: "group/project", releases: false, new_mrs: true },
+    });
+  });
+
   it("keeps compatible fields when the kind changes", async () => {
     mockApi({ "/api/v1/credentials": { items: [] } });
     renderApp("/watches/new");
     await userEvent.type(screen.getByLabelText("Repository"), "golang/go");
     await userEvent.click(kindCard("GitHub pull request"));
     expect(screen.getByLabelText("Repository")).toHaveValue("golang/go");
-    await userEvent.click(kindCard("GitLab releases"));
+    await userEvent.click(kindCard("GitLab project"));
     expect(screen.queryByLabelText("Repository")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Project path")).toHaveValue("");
     await userEvent.click(kindCard("GitHub repository"));
@@ -483,7 +520,7 @@ describe("WatchFormPage default schedule", () => {
     renderApp("/watches/new");
     const schedule = await screen.findByLabelText("Schedule", { exact: true });
     expect(schedule).toHaveValue("1h");
-    await userEvent.click(kindCard("GitLab releases"));
+    await userEvent.click(kindCard("GitLab project"));
     expect(schedule).toHaveValue("15m");
     await userEvent.click(kindCard("GitHub pull request"));
     expect(schedule).toHaveValue("1h");

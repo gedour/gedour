@@ -890,7 +890,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -2647,7 +2647,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -3173,7 +3173,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -3263,7 +3263,7 @@
               "github_issue",
               "github_discussion",
               "github_schedules",
-              "gitlab_release",
+              "gitlab_project",
               "gitlab_mr",
               "oci_tags"
             ],
@@ -4958,7 +4958,7 @@
     },
     "/api/v1/open": {
       "post": {
-        "description": "No session: the link's tag is the credential. Marks the item read in the inbox of the link's owner, archived items included. Every link that does not verify, or whose event the owner can no longer read, is the same 404.",
+        "description": "No session: the link's tag is the credential. Marks the event read in the inbox of the link's owner, archived items included; a folded link (\u003cid\u003ef.\u003cowner\u003e.\u003ctag\u003e) marks every unread event of the same numbered item with event_id \u003c= id read. Every link that does not verify, or whose event the owner can no longer read, is the same 404.",
         "operationId": "open-link",
         "requestBody": {
           "content": {
@@ -5815,7 +5815,7 @@
                 "github_issue",
                 "github_discussion",
                 "github_schedules",
-                "gitlab_release",
+                "gitlab_project",
                 "gitlab_mr",
                 "oci_tags"
               ],

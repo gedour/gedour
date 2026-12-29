@@ -78,6 +78,8 @@ type Server struct {
 	received []Received
 	// states overrides the listed state of a github_schedules workflow, by id, until the next SetFixture.
 	states map[string]string
+	// mergedPulls marks PR numbers in github_pulls as merged until the next SetFixture.
+	mergedPulls map[int]bool
 }
 
 // Received is one request a fake channel endpoint got.
@@ -95,9 +97,17 @@ const maxReceived = 200
 
 // New returns a server on fixture set "a".
 func New() *Server {
-	s := &Server{set: "a", now: time.Now, hits: map[string]int{}, mux: http.NewServeMux(), states: map[string]string{}}
+	s := &Server{
+		set:         "a",
+		now:         time.Now,
+		hits:        map[string]int{},
+		mux:         http.NewServeMux(),
+		states:      map[string]string{},
+		mergedPulls: map[int]bool{},
+	}
 	s.mux.HandleFunc("GET /repos/{o}/{r}/releases", s.static("github_repo", ""))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/issues", s.static("github_issues", ""))
+	s.mux.HandleFunc("GET /repos/{o}/{r}/pulls", s.pulls)
 	s.mux.HandleFunc("GET /repos/{o}/{r}/discussions", s.discussions)
 	s.mux.HandleFunc("GET /repos/{o}/{r}/security-advisories", s.static("github_advisories", ""))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/discussions/{n}", s.static("github_discussion", "discussion"))
@@ -130,7 +140,8 @@ func New() *Server {
 	s.mux.HandleFunc("GET /repos/{o}/{r}/issues/{n}/comments", byNumber(s.static("github_issue", "comments"), s.static("github_pr", "issue_comments")))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/commits/{sha}/check-runs", s.static("github_pr", "check_runs"))
 	s.mux.HandleFunc("GET /repos/{o}/{r}/commits/{sha}/status", s.static("github_pr", "status"))
-	s.mux.HandleFunc("GET /api/v4/projects/{p}/releases", s.static("gitlab_release", ""))
+	s.mux.HandleFunc("GET /api/v4/projects/{p}/releases", s.static("gitlab_project", ""))
+	s.mux.HandleFunc("GET /api/v4/projects/{p}/merge_requests", s.static("gitlab_mrs", ""))
 	s.mux.HandleFunc("GET /api/v4/projects/{p}/merge_requests/{iid}", s.static("gitlab_mr", "merge_request"))
 	s.mux.HandleFunc("GET /api/v4/projects/{p}/merge_requests/{iid}/approvals", s.static("gitlab_mr", "approvals"))
 	s.mux.HandleFunc("GET /v2/{rest...}", s.tags)
@@ -154,6 +165,15 @@ func New() *Server {
 	})
 	s.mux.HandleFunc("POST /_fixture/{set}", func(w http.ResponseWriter, r *http.Request) {
 		s.SetFixture(r.PathValue("set"))
+		w.WriteHeader(http.StatusNoContent)
+	})
+	s.mux.HandleFunc("POST /_pulls/{n}/merge", func(w http.ResponseWriter, r *http.Request) {
+		n, err := strconv.Atoi(r.PathValue("n"))
+		if err != nil || n <= 0 {
+			http.Error(w, "bad pull number", http.StatusBadRequest)
+			return
+		}
+		s.MergePull(n)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return s
@@ -243,6 +263,14 @@ func (s *Server) SetFixture(set string) {
 	defer s.mu.Unlock()
 	s.set = set
 	clear(s.states)
+	clear(s.mergedPulls)
+}
+
+// MergePull marks a PR number in github_pulls as merged until the next SetFixture.
+func (s *Server) MergePull(number int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mergedPulls[number] = true
 }
 
 // SetWorkflowState lists the github_schedules workflow id in state, over the fixture's, until the next SetFixture.
@@ -303,6 +331,48 @@ func (s *Server) static(kind, part string) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	}
+}
+
+// pulls serves github_pulls with any MergePull overrides applied.
+func (s *Server) pulls(w http.ResponseWriter, r *http.Request) {
+	body := Fixture("github_pulls", s.current())
+	s.mu.Lock()
+	hasOverrides := len(s.mergedPulls) > 0
+	var merged map[int]bool
+	if hasOverrides {
+		merged = make(map[int]bool, len(s.mergedPulls))
+		for k, v := range s.mergedPulls {
+			merged[k] = v
+		}
+	}
+	s.mu.Unlock()
+	if hasOverrides {
+		var list []map[string]any
+		if err := json.Unmarshal(body, &list); err != nil {
+			panic(err)
+		}
+		for _, pr := range list {
+			if n, ok := pr["number"].(float64); ok && merged[int(n)] {
+				pr["state"] = "closed"
+				pr["merged_at"] = "2026-11-04T09:00:00Z"
+				pr["closed_at"] = "2026-11-04T09:00:00Z"
+				pr["updated_at"] = "2026-11-04T09:00:00Z"
+			}
+		}
+		var err error
+		if body, err = json.Marshal(list); err != nil {
+			panic(err)
+		}
+	}
+	sum := sha256.Sum256(body)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
 }
 
 // discussions pages the fixture list like GitHub: per_page and page, with a Link rel="last" past one page.

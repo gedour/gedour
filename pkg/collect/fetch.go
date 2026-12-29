@@ -71,11 +71,17 @@ type Fetcher struct {
 	Now   func() time.Time
 	// Notes holds a release watch's notes by tag, for this run's events only; nil for other kinds.
 	Notes map[string]string
-	// Prev is the watch's last stored state, set only for a Deadman kind; nil on its first run.
+	// Prev is the watch's last stored state, set for a NeedsPrev kind; nil on its first run.
 	Prev json.RawMessage
-	// Items holds the issue.opened, pr.opened and discussion.opened event of each listed item whose box is on, by number, for
-	// this run's events only; nil unless a github_repo box is on.
+	// LastOKAt is the safe pagination cutoff for a NeedsPrev kind (last_run_at - RunTimeout when ok,
+	// else latest watch_states.observed_at - RunTimeout); nil when no prior state exists.
+	LastOKAt *time.Time
+	// Items holds the issue.opened, pr.opened, mr.opened and discussion.opened event of each listed item whose box is on,
+	// by number/iid, for this run's events only; nil unless a repo/project item box is on.
 	Items map[int]Event
+	// StateItems holds the pr.state_changed and mr.state_changed metadata (title, url, occurred_at) by number/iid,
+	// kept separate from Items so an item opened and closed/merged in one poll enriches both events.
+	StateItems map[int]Event
 	// Advisories holds the advisory.published event of each listed advisory, withdrawn ones left out (they fire
 	// nothing), by GHSA id, for this run's events only; nil unless the advisories box is on.
 	Advisories map[string]Event

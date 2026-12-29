@@ -412,7 +412,7 @@ func TestGitLabRateLimitEndToEnd(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	id := e.addWatch(t, "gitlab_release", fmt.Sprintf(`{"base_url": %q, "project": "g/p"}`, srv.URL), "5m")
+	id := e.addWatch(t, "gitlab_project", fmt.Sprintf(`{"base_url": %q, "project": "g/p"}`, srv.URL), "5m")
 	tick(t, e.worker(t, e.pool, collect.Collectors()))
 	if r := e.row(t, id); *r.status != "rate_limited" || !r.next.Equal(reset) {
 		t.Fatalf("%+v", r)
@@ -484,6 +484,38 @@ func TestMigratedRepoWatchNextRunQuiet(t *testing.T) {
 	// A foreign hash: the run must diff instead of taking the unchanged-hash short-cut.
 	if _, err := e.pool.Exec(context.Background(), `INSERT INTO watch_states (watch_id, state, state_hash) VALUES ($1, $2, 'stored-before-008')`,
 		id, developReleaseStateA); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, e.worker(t, e.pool, collect.Collectors()))
+	if r := e.row(t, id); *r.status != "ok" {
+		t.Fatalf("%s %v", *r.status, *r.lastErr)
+	}
+	if len(inm) != 1 || inm[0] != "" {
+		t.Fatalf("want one unconditional fetch: %q", inm)
+	}
+	if n := e.count(t, `SELECT count(*) FROM events WHERE watch_id = $1`, id); n != 0 {
+		t.Fatalf("events %d", n)
+	}
+}
+
+const developGitLabStateA = `{"releases":[
+{"tag":"v19.3.4","name":"v19.3.4","prerelease":false,"draft":false,"published_at":"2026-10-15T12:00:00Z","url":"https://gitlab.com/gitlab-org/gitlab-runner/-/releases/v19.3.4"},
+{"tag":"v19.3.3","name":"v19.3.3","prerelease":false,"draft":false,"published_at":"2026-10-01T12:00:00Z","url":"https://gitlab.com/gitlab-org/gitlab-runner/-/releases/v19.3.3"}]}`
+
+// 024-AC1: a migrated gitlab_project watch keeps the state stored before migration 32; its next run on
+// unchanged upstream data diffs against that state and emits nothing.
+func TestMigratedGitLabProjectWatchNextRunQuiet(t *testing.T) {
+	e := newEnv(t)
+	up := testupstream.New()
+	var inm []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inm = append(inm, r.Header.Get("If-None-Match"))
+		up.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	id := e.addWatch(t, "gitlab_project", fmt.Sprintf(`{"project": "gitlab-org/gitlab-runner", "base_url": %q}`, srv.URL), "1m")
+	if _, err := e.pool.Exec(context.Background(), `INSERT INTO watch_states (watch_id, state, state_hash) VALUES ($1, $2, 'stored-before-024')`,
+		id, developGitLabStateA); err != nil {
 		t.Fatal(err)
 	}
 	tick(t, e.worker(t, e.pool, collect.Collectors()))

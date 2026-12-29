@@ -2,10 +2,13 @@
 package notify
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -102,20 +105,232 @@ func transition(from, to string) string {
 // reactions maps GitHub's reaction kinds to their emoji, in GitHub's order.
 var reactions = [...][2]string{{"+1", "👍"}, {"-1", "👎"}, {"laugh", "😄"}, {"hooray", "🎉"}, {"confused", "😕"}, {"heart", "❤️"}, {"rocket", "🚀"}, {"eyes", "👀"}}
 
-// reacted reads a <kind>.reacted as "+2 ❤️ +1 🚀 on issue #12" or "+1 👍 on a comment of PR #7".
-func reacted(e Event) string {
-	added, _ := e.Payload["added"].(map[string]any)
+// reactionParts formats the positive GitHub reaction counts in GitHub's order.
+func reactionParts(p map[string]any) []string {
+	added, _ := p["added"].(map[string]any)
 	var parts []string
 	for _, r := range reactions {
-		if n, _ := added[r[0]].(float64); n > 0 {
-			parts = append(parts, fmt.Sprintf("+%d %s", int(n), r[1]))
+		if n := intVal(added[r[0]]); n > 0 {
+			parts = append(parts, fmt.Sprintf("+%d %s", n, r[1]))
 		}
 	}
+	return parts
+}
+
+func reactionSum(p map[string]any) int {
+	added, _ := p["added"].(map[string]any)
+	total := 0
+	for _, v := range added {
+		if n := intVal(v); n > 0 {
+			total += n
+		}
+	}
+	return total
+}
+
+func intVal(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	}
+	return 0
+}
+
+func positiveInt(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		if n > 0 {
+			return int64(n), true
+		}
+	case int64:
+		if n > 0 {
+			return n, true
+		}
+	case float64:
+		if n >= 1 && !math.IsNaN(n) && !math.IsInf(n, 0) && math.Trunc(n) == n && n < 0x1p63 {
+			return int64(n), true
+		}
+	}
+	return 0, false
+}
+
+// FoldableItem returns the (item_kind, number) key for numbered item events folded in digests and read-on-open (024).
+func FoldableItem(eventType string, payload map[string]any) (kind string, number int64, ok bool) {
+	k, rest, found := strings.Cut(eventType, ".")
+	if !found || rest == "" {
+		return "", 0, false
+	}
+	field := "number"
+	switch k {
+	case "pr", "issue", "discussion":
+	case "mr":
+		field = "iid"
+	default:
+		return "", 0, false
+	}
+	n, ok := positiveInt(payload[field])
+	if !ok {
+		return "", 0, false
+	}
+	return k, n, true
+}
+
+func itemLabel(kind string, num int64) string {
+	n := strconv.FormatInt(num, 10)
+	switch kind {
+	case "pr":
+		return "PR #" + n
+	case "mr":
+		return "MR !" + n
+	case "issue":
+		return "Issue #" + n
+	case "discussion":
+		return "Discussion #" + n
+	}
+	return kind + " #" + n
+}
+
+func labelNames(v any) []string {
+	switch l := v.(type) {
+	case []any:
+		names := make([]string, 0, len(l))
+		for _, n := range l {
+			names = append(names, str(n))
+		}
+		return names
+	case []string:
+		return l
+	}
+	return nil
+}
+
+// reacted reads a <kind>.reacted as "+2 ❤️ +1 🚀 on issue #12" or "+1 👍 on a comment of PR #7".
+func reacted(e Event) string {
+	parts := reactionParts(e.Payload)
 	on := map[string]string{"issue.reacted": "issue #", "pr.reacted": "PR #", "discussion.reacted": "discussion #"}[e.Type] + str(e.Payload["number"])
 	if str(e.Payload["target"]) == "comment" {
 		on = "a comment of " + on
 	}
 	return strings.Join(parts, " ") + " on " + on
+}
+
+// foldClause renders the short clause of a non-comment, non-reaction event inside a folded item bullet (024).
+func foldClause(e Event) string {
+	p := e.Payload
+	from, to := str(p["from"]), str(p["to"])
+	switch e.Type {
+	case "pr.opened", "mr.opened", "issue.opened", "discussion.opened":
+		return "opened by " + str(p["author"])
+	case "pr.state_changed", "mr.state_changed":
+		return transition(from, to)
+	case "issue.state_changed", "discussion.state_changed":
+		t := transition(from, to)
+		if r := str(p["state_reason"]); t == "closed" && r != "" {
+			t += " (" + strings.ReplaceAll(r, "_", " ") + ")"
+		}
+		return t
+	case "pr.draft_changed", "mr.draft_changed":
+		if b, _ := p["to"].(bool); b {
+			return "converted to draft"
+		}
+		return "marked ready for review"
+	case "pr.review_changed":
+		if r, ok := review[to]; ok {
+			to = r
+		}
+		return "review: " + to
+	case "pr.ci_changed":
+		if c, ok := ci[to]; ok {
+			to = c
+		}
+		return "CI " + to
+	case "mr.approval_changed":
+		a, _ := p["to"].(map[string]any)
+		n := intVal(a["count"])
+		if ok, _ := a["approved"].(bool); ok {
+			return fmt.Sprintf("approved (%s)", plural(n, "approval"))
+		}
+		return fmt.Sprintf("not approved (%s)", plural(n, "approval"))
+	case "mr.pipeline_changed":
+		return "pipeline " + to
+	case "issue.labels_changed", "discussion.labels_changed":
+		names := labelNames(p["to"])
+		if len(names) == 0 {
+			return "labels (none)"
+		}
+		return "labels (" + strings.Join(names, ", ") + ")"
+	case "discussion.answer_changed":
+		if to == "" {
+			return "answer removed"
+		}
+		return "answer chosen"
+	}
+	return e.Type
+}
+
+type foldedClause struct {
+	pos  int
+	text string
+}
+
+// summarizeFolded condenses 2+ chronologically ordered deliveries for one item into "<Item label> <clauses>" (024).
+func summarizeFolded(kind string, num int64, ds []Delivery) string {
+	byKey := map[string]int{}
+	var clauses []foldedClause
+	set := func(key string, pos int, text string) {
+		if idx, ok := byKey[key]; ok {
+			clauses[idx].pos = pos
+			clauses[idx].text = text
+			return
+		}
+		byKey[key] = len(clauses)
+		clauses = append(clauses, foldedClause{pos: pos, text: text})
+	}
+	comments, reacts, reactTotal := 0, 0, 0
+	for i, d := range ds {
+		e := d.Event
+		switch e.Type {
+		case "pr.commented", "mr.commented", "issue.commented", "discussion.commented":
+			comments++
+			if comments == 1 {
+				if e.Type == "discussion.commented" && str(e.Payload["reply_to"]) != "" {
+					set("commented", i, "reply by "+str(e.Payload["author"]))
+				} else {
+					set("commented", i, "commented by "+str(e.Payload["author"]))
+				}
+			} else {
+				set("commented", i, plural(comments, "comment"))
+			}
+		case "pr.reacted", "mr.reacted", "issue.reacted", "discussion.reacted":
+			reacts++
+			reactTotal += reactionSum(e.Payload)
+			if reacts == 1 {
+				parts := reactionParts(e.Payload)
+				switch {
+				case len(parts) > 0:
+					set("reacted", i, strings.Join(parts, " "))
+				case reactTotal > 0:
+					set("reacted", i, plural(reactTotal, "reaction"))
+				default:
+					set("reacted", i, "reacted")
+				}
+			} else {
+				set("reacted", i, plural(reactTotal, "reaction"))
+			}
+		default:
+			set(e.Type, i, foldClause(e))
+		}
+	}
+	slices.SortFunc(clauses, func(a, b foldedClause) int { return cmp.Compare(a.pos, b.pos) })
+	texts := make([]string, len(clauses))
+	for i, c := range clauses {
+		texts[i] = c.text
+	}
+	return itemLabel(kind, num) + " " + strings.Join(texts, ", ")
 }
 
 func plural(n int, word string) string {
@@ -200,6 +415,8 @@ func summarize(e Event) string {
 		return "Answer chosen on discussion #" + str(p["number"])
 	case "pr.opened":
 		return pr + " opened by " + str(p["author"])
+	case "mr.opened":
+		return mr + " opened by " + str(p["author"])
 	case "discussion.opened":
 		return discussion + " opened by " + str(p["author"])
 	case "advisory.published":

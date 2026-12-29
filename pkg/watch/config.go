@@ -24,7 +24,7 @@ const (
 	KindGitHubIssue      = "github_issue"
 	KindGitHubDiscussion = "github_discussion"
 	KindGitHubSchedules  = "github_schedules"
-	KindGitLabRelease    = "gitlab_release"
+	KindGitLabProject    = "gitlab_project"
 	KindGitLabMR         = "gitlab_mr"
 	KindOCITags          = "oci_tags"
 )
@@ -37,7 +37,7 @@ const (
 )
 
 // Kinds lists the watch kinds in display order.
-var Kinds = []string{KindGitHubRepo, KindGitHubPR, KindGitHubIssue, KindGitHubDiscussion, KindGitHubSchedules, KindGitLabRelease, KindGitLabMR, KindOCITags}
+var Kinds = []string{KindGitHubRepo, KindGitHubPR, KindGitHubIssue, KindGitHubDiscussion, KindGitHubSchedules, KindGitLabProject, KindGitLabMR, KindOCITags}
 
 // CredentialKinds lists the credential kinds.
 var CredentialKinds = []string{CredGitHubToken, CredGitLabToken, CredRegistryBasic}
@@ -47,7 +47,7 @@ func CredentialKindFor(kind string) string {
 	switch kind {
 	case KindGitHubRepo, KindGitHubPR, KindGitHubIssue, KindGitHubDiscussion, KindGitHubSchedules:
 		return CredGitHubToken
-	case KindGitLabRelease, KindGitLabMR:
+	case KindGitLabProject, KindGitLabMR:
 		return CredGitLabToken
 	default:
 		return CredRegistryBasic
@@ -104,11 +104,18 @@ type GitHubSchedulesConfig struct {
 	AutoEnable bool   `json:"auto_enable"`
 }
 
-// GitLabReleaseConfig is the normalized config of a gitlab_release watch.
-type GitLabReleaseConfig struct {
+// GitLabProjectConfig is the normalized config of a gitlab_project watch.
+type GitLabProjectConfig struct {
 	BaseURL string `json:"base_url"`
 	Project string `json:"project"`
+	// omitempty: a box-off config stays as stored before it, so saving it unchanged is no retarget.
+	NewMRs bool `json:"new_mrs,omitempty"`
+	// Releases is stored only when false (Config drops true): writing true into every config would make an unchanged save a change.
+	Releases *bool `json:"releases,omitempty"`
 }
+
+// ReleasesOn reports the releases box, on unless stored false.
+func (c GitLabProjectConfig) ReleasesOn() bool { return c.Releases == nil || *c.Releases }
 
 // GitLabMRConfig is the normalized config of a gitlab_mr watch.
 type GitLabMRConfig struct {
@@ -142,7 +149,7 @@ var defaultHosts = map[string][]string{
 	KindGitHubIssue:      {"api.github.com"},
 	KindGitHubDiscussion: {"api.github.com"},
 	KindGitHubSchedules:  {"api.github.com"},
-	KindGitLabRelease:    {"gitlab.com"},
+	KindGitLabProject:    {"gitlab.com"},
 	KindGitLabMR:         {"gitlab.com"},
 	KindOCITags:          {dockerHub, "ghcr.io"},
 }
@@ -167,7 +174,7 @@ func targetOf(cfg map[string]any) (field, raw string) {
 }
 
 // boxKeys only add requests to the same target: changing them is no retarget.
-var boxKeys = []string{"new_issues", "new_prs", "new_discussions", "advisories"}
+var boxKeys = []string{"new_issues", "new_prs", "new_discussions", "advisories", "new_mrs"}
 
 // thresholdKeys change how a github_schedules state reads, not where it comes from: a retarget would re-report every broken workflow.
 var thresholdKeys = []string{"alive_on", "missed_runs", "warn_days", "auto_enable"}
@@ -272,9 +279,14 @@ func (v validator) Config(kind string, raw map[string]any) (map[string]any, []er
 		c.Repo = v.repo(c.Repo, fe)
 		c.APIURL = v.url("api_url", c.APIURL, defaultGitHubAPI, fe)
 		githubSchedules(c, raw, fe)
-	case *GitLabReleaseConfig:
+	case *GitLabProjectConfig:
 		c.BaseURL = v.url("base_url", c.BaseURL, defaultGitLab, fe)
 		c.Project = project(c.Project, fe)
+		if c.ReleasesOn() {
+			c.Releases = nil
+		} else if !c.NewMRs {
+			fe.add("releases", "check releases or another box: the watch would watch nothing", false)
+		}
 	case *GitLabMRConfig:
 		c.BaseURL = v.url("base_url", c.BaseURL, defaultGitLab, fe)
 		c.Project = project(c.Project, fe)
@@ -303,8 +315,8 @@ func newConfig(kind string) any {
 		return &GitHubDiscussionConfig{}
 	case KindGitHubSchedules:
 		return &GitHubSchedulesConfig{}
-	case KindGitLabRelease:
-		return &GitLabReleaseConfig{}
+	case KindGitLabProject:
+		return &GitLabProjectConfig{}
 	case KindGitLabMR:
 		return &GitLabMRConfig{}
 	case KindOCITags:

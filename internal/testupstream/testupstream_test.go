@@ -276,3 +276,46 @@ func TestRefusedToken(t *testing.T) {
 		}
 	}
 }
+
+// 024-AC25: MergePull marks a fixture PR as merged until the next SetFixture.
+func TestMergePullOverride(t *testing.T) {
+	up := New()
+	srv := httptest.NewServer(up)
+	defer srv.Close()
+	up.SetFixture("b")
+	if code := post(t, srv.URL+"/_pulls/bad/merge"); code != http.StatusBadRequest {
+		t.Fatalf("bad number: %d", code)
+	}
+	if code := post(t, srv.URL+"/_pulls/9514/merge"); code != http.StatusNoContent {
+		t.Fatalf("merge 9514: %d", code)
+	}
+	getState := func() (string, *string) {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/repos/cli/cli/pulls", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var list []struct {
+			Number   int     `json:"number"`
+			State    string  `json:"state"`
+			MergedAt *string `json:"merged_at"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range list {
+			if p.Number == 9514 {
+				return p.State, p.MergedAt
+			}
+		}
+		return "", nil
+	}
+	if st, mergedAt := getState(); st != "closed" || mergedAt == nil {
+		t.Fatalf("after merge: state=%q merged_at=%v", st, mergedAt)
+	}
+	up.SetFixture("b")
+	if st, mergedAt := getState(); st != "open" || mergedAt != nil {
+		t.Fatalf("after SetFixture reset: state=%q merged_at=%v", st, mergedAt)
+	}
+}

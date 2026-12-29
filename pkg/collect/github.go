@@ -2,6 +2,7 @@ package collect
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,14 +36,29 @@ type Advisory struct {
 	CVEID       string    `json:"cve_id"`
 }
 
+// TrackedItem is one PR or MR opened since baseline, with its last observed state.
+type TrackedItem struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+}
+
+// TrackedItems holds the watermark and bounded set of tracked PRs or MRs of a repository/project watch.
+type TrackedItems struct {
+	Since       *time.Time    `json:"since,omitempty"`
+	FloorNumber int           `json:"floor_number"`
+	Items       []TrackedItem `json:"items"`
+}
+
 // ReleaseState is the normalized state of a release watch, newest first.
 type ReleaseState struct {
 	Releases []Release `json:"releases"`
-	// Numbers of the issues, PRs and discussions listed while their box is on. One list per box, so checking a box
+	// Numbers of the issues, legacy PRs and discussions listed while their box is on. One list per box, so checking a box
 	// starts a baseline for its kind alone; nil (absent) is no list stored, and keeps a boxes-off state as before 008.
-	Issues      *[]int `json:"issues,omitempty"`
-	PRs         *[]int `json:"prs,omitempty"`
-	Discussions *[]int `json:"discussions,omitempty"`
+	Issues      *[]int        `json:"issues,omitempty"`
+	PRs         *[]int        `json:"prs,omitempty"`
+	TrackedPRs  *TrackedItems `json:"tracked_prs,omitempty"`
+	TrackedMRs  *TrackedItems `json:"tracked_mrs,omitempty"`
+	Discussions *[]int        `json:"discussions,omitempty"`
 	// Advisories listed while the advisories box is on, newest first; nil is a baseline like Issues.
 	Advisories *[]Advisory `json:"advisories,omitempty"`
 	// Notes by tag: out of the JSON, so an edit of the notes alone changes neither the stored state nor its hash.
@@ -124,33 +140,80 @@ func WithNotes(events []Event, notes map[string]string) {
 		return
 	}
 	for _, e := range events {
-		// An item's subject is its number, which a tag may equal; an advisory carries its own body and cves (022-AC10).
-		if e.Type != "issue.opened" && e.Type != "pr.opened" && e.Type != "discussion.opened" && !strings.HasPrefix(e.Type, "advisory.") {
+		// Allowlist release events so items and advisories never receive release notes even when a tag shares a subject.
+		if e.Type == "release.published" || e.Type == "release.promoted" {
 			e.Payload["body"], e.Payload["cves"] = parseNotes(notes[e.Subject])
 		}
 	}
 }
 
-// itemListed and discussionListed are Diff's placeholders for a new issue or PR number and a new discussion
-// number: the stored states hold numbers only.
+// Diff placeholders for repository/project item events: stored states hold numbers and states only.
 const (
 	itemListed       = "item.listed"
 	discussionListed = "discussion.listed"
+	prOpenedListed   = "pr.opened.listed"
+	prStateListed    = "pr.state.listed"
+	mrOpenedListed   = "mr.opened.listed"
+	mrStateListed    = "mr.state.listed"
 )
 
-// WithItems turns Diff's placeholders into the run's issue.opened, pr.opened and discussion.opened events, and
-// drops those whose box is off. Call it before WithNotes.
+// WithItems turns Diff's opened placeholders into the run's issue.opened, pr.opened, mr.opened and discussion.opened
+// events, and drops those whose box is off. Call it before WithNotes.
 func WithItems(events []Event, items map[int]Event) []Event {
 	out := events[:0]
 	for _, e := range events {
-		if e.Type == itemListed || e.Type == discussionListed {
+		switch e.Type {
+		case itemListed, discussionListed, prOpenedListed, mrOpenedListed:
 			n, _ := strconv.Atoi(e.Subject)
 			it, ok := items[n]
-			// An issue converted to a discussion keeps its number: the run's item must come from the placeholder's list.
-			if !ok || (it.Type == "discussion.opened") != (e.Type == discussionListed) {
+			if !ok || !itemMatchesPlaceholder(e.Type, it.Type) {
 				continue
 			}
 			e = it
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func itemMatchesPlaceholder(placeholder, evType string) bool {
+	switch placeholder {
+	case itemListed:
+		// An issue converted to a discussion keeps its number: the run's item must come from the placeholder's list.
+		return evType == "issue.opened" || evType == "pr.opened"
+	case discussionListed:
+		return evType == "discussion.opened"
+	case prOpenedListed:
+		return evType == "pr.opened"
+	case mrOpenedListed:
+		return evType == "mr.opened"
+	default:
+		return false
+	}
+}
+
+// WithStateItems turns Diff's tracked state_changed placeholders into full pr.state_changed and mr.state_changed
+// events from the run's metadata. Call it before WithNotes.
+func WithStateItems(events []Event, states map[int]Event) []Event {
+	out := events[:0]
+	for _, e := range events {
+		if e.Type == prStateListed || e.Type == mrStateListed {
+			n := itemNumber(e)
+			st, ok := states[n]
+			want := "pr.state_changed"
+			if e.Type == mrStateListed {
+				want = "mr.state_changed"
+			}
+			if !ok || st.Type != want {
+				continue
+			}
+			p := maps.Clone(st.Payload)
+			if p == nil {
+				p = map[string]any{}
+			}
+			p["from"] = e.Payload["from"]
+			p["to"] = e.Payload["to"]
+			e = Event{Type: st.Type, Subject: e.Subject, OccurredAt: st.OccurredAt, Payload: p}
 		}
 		out = append(out, e)
 	}
@@ -195,8 +258,7 @@ func githubHeaders(cred *Credential) http.Header {
 
 func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConfig, cred *Credential) (ReleaseState, error) {
 	h := githubHeaders(cred)
-	items := cfg.NewIssues || cfg.NewPRs
-	boxed := items || cfg.NewDiscussions || cfg.Advisories
+	boxed := cfg.NewIssues || cfg.NewPRs || cfg.NewDiscussions || cfg.Advisories
 	s := ReleaseState{ReleasesOff: true}
 	var r *response
 	var err error
@@ -213,25 +275,32 @@ func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConf
 		}
 	}
 	var u string
-	opened := map[int]Event{}
-	if items {
-		// The list holds PRs too, so one call serves both boxes.
+	var opened map[int]Event
+	var stateItems map[int]Event
+	if cfg.NewIssues {
 		// ponytail: first page only; past 50 items opened between two runs, the oldest of them are never reported.
 		u = fmt.Sprintf("%s/repos/%s/issues?state=all&sort=created&direction=desc&per_page=50", cfg.APIURL, cfg.Repo)
 		if r, err = f.get(ctx, u, h, false); err != nil {
 			return ReleaseState{}, err
 		}
-		issues, prs, listed, err := normalizeGitHubItems(r.body, cfg.NewIssues, cfg.NewPRs)
+		issues, _, listed, err := normalizeGitHubItems(r.body, true, false)
 		if err != nil {
 			return ReleaseState{}, err
 		}
-		if cfg.NewIssues {
-			s.Issues = &issues
+		s.Issues = &issues
+		opened = listed
+	}
+	if cfg.NewPRs {
+		tracked, prOpened, prStates, err := githubTrackedPRs(ctx, f, cfg, h, prevReleaseState(f.Prev))
+		if err != nil {
+			return ReleaseState{}, err
 		}
-		if cfg.NewPRs {
-			s.PRs = &prs
+		s.TrackedPRs = tracked
+		if opened == nil {
+			opened = map[int]Event{}
 		}
-		maps.Copy(opened, listed)
+		maps.Copy(opened, prOpened)
+		stateItems = prStates
 	}
 	if cfg.NewDiscussions {
 		nums, listed, err := githubDiscussions(ctx, f, cfg, h)
@@ -239,6 +308,9 @@ func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConf
 			return ReleaseState{}, err
 		}
 		s.Discussions = &nums
+		if opened == nil {
+			opened = map[int]Event{}
+		}
 		maps.Copy(opened, listed)
 	}
 	var advisories map[string]Event
@@ -254,8 +326,291 @@ func collectGitHubRepo(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConf
 		}
 		s.Advisories, advisories = &list, published
 	}
-	f.Items, f.Advisories = opened, advisories
+	f.Items, f.StateItems, f.Advisories = opened, stateItems, advisories
 	return s, nil
+}
+
+const (
+	maxTracked      = 500
+	maxTrackedPages = 5
+	trackedPerPage  = 100
+)
+
+// rawTracked is the forge-neutral shape of one PR or MR from a paginated list endpoint.
+type rawTracked struct {
+	Number    int
+	State     string
+	Title     string
+	Author    string
+	Labels    []string
+	URL       string
+	CreatedAt *time.Time
+	UpdatedAt *time.Time
+	ClosedAt  *time.Time
+	MergedAt  *time.Time
+}
+
+func prevReleaseState(raw json.RawMessage) *ReleaseState {
+	if len(raw) == 0 {
+		return nil
+	}
+	var s ReleaseState
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil
+	}
+	return &s
+}
+
+func githubTrackedPRs(ctx context.Context, f *Fetcher, cfg watch.GitHubRepoConfig, h http.Header, prev *ReleaseState) (*TrackedItems, map[int]Event, map[int]Event, error) {
+	var prevTracked *TrackedItems
+	if prev != nil {
+		switch {
+		case prev.TrackedPRs != nil:
+			prevTracked = prev.TrackedPRs
+		case prev.PRs != nil && len(*prev.PRs) > 0:
+			// Upgrade from pre-024 legacy prs list: seed floor_number so PRs opened across the upgrade still fire.
+			prevTracked = &TrackedItems{FloorNumber: slices.Max(*prev.PRs), Items: []TrackedItem{}}
+		}
+	}
+	isBaseline := prevTracked == nil
+	next := fmt.Sprintf("%s/repos/%s/pulls?state=all&sort=updated&direction=desc&per_page=%d", cfg.APIURL, cfg.Repo, trackedPerPage)
+	seen := map[int]bool{}
+	var fetched []rawTracked
+	for page := 1; next != ""; page++ {
+		r, err := f.get(ctx, next, h, false)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		items, pageLen, oldestUpdated, err := decodeGitHubPulls(r.body)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for _, it := range items {
+			if seen[it.Number] {
+				continue
+			}
+			seen[it.Number] = true
+			fetched = append(fetched, it)
+		}
+		if isBaseline || page >= maxTrackedPages || pageLen < trackedPerPage {
+			break
+		}
+		if f.LastOKAt != nil && oldestUpdated != nil && oldestUpdated.Before(*f.LastOKAt) {
+			break
+		}
+		if next, err = nextLink(next, r.header.Get("Link")); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	tracked, opened, states := updateTrackedItems(prevTracked, fetched, "pr")
+	return tracked, opened, states, nil
+}
+
+// decodePage decodes at most limit items of a JSON array so an oversized upstream page stays bounded.
+func decodePage[T any](body []byte, limit int, name string) ([]T, error) {
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("decode %s: invalid JSON", name)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
+		return nil, fmt.Errorf("decode %s: not a JSON array", name)
+	}
+	out := make([]T, 0, min(limit, 16))
+	for len(out) < limit && dec.More() {
+		var v T
+		if err := dec.Decode(&v); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", name, err)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func decodeGitHubPulls(body []byte) (items []rawTracked, pageLen int, oldestUpdated *time.Time, err error) {
+	type rawPull struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+		Title  string `json:"title"`
+		User   struct {
+			Login string `json:"login"`
+		} `json:"user"`
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		HTMLURL   string     `json:"html_url"`
+		CreatedAt *time.Time `json:"created_at"`
+		UpdatedAt *time.Time `json:"updated_at"`
+		ClosedAt  *time.Time `json:"closed_at"`
+		MergedAt  *time.Time `json:"merged_at"`
+	}
+	raw, err := decodePage[rawPull](body, trackedPerPage, "pulls")
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	items = make([]rawTracked, 0, len(raw))
+	for _, p := range raw {
+		if p.UpdatedAt != nil && (oldestUpdated == nil || p.UpdatedAt.Before(*oldestUpdated)) {
+			t := *p.UpdatedAt
+			oldestUpdated = &t
+		}
+		if p.Number <= 0 {
+			continue
+		}
+		state := p.State
+		if p.MergedAt != nil {
+			state = "merged"
+		}
+		labels := make([]string, 0, len(p.Labels))
+		for _, l := range p.Labels {
+			labels = append(labels, l.Name)
+		}
+		items = append(items, rawTracked{
+			Number:    p.Number,
+			State:     state,
+			Title:     p.Title,
+			Author:    p.User.Login,
+			Labels:    labels,
+			URL:       p.HTMLURL,
+			CreatedAt: p.CreatedAt,
+			UpdatedAt: p.UpdatedAt,
+			ClosedAt:  p.ClosedAt,
+			MergedAt:  p.MergedAt,
+		})
+	}
+	return items, len(raw), oldestUpdated, nil
+}
+
+// updateTrackedItems computes the next TrackedItems state and per-run event metadata from fetched pages.
+// On baseline (prev == nil), it records since and floor_number with an empty item set and no events.
+func updateTrackedItems(prev *TrackedItems, fetched []rawTracked, kind string) (*TrackedItems, map[int]Event, map[int]Event) {
+	if prev == nil {
+		var since *time.Time
+		floor := 0
+		for _, it := range fetched {
+			if it.Number > floor {
+				floor = it.Number
+			}
+			if it.UpdatedAt != nil && (since == nil || it.UpdatedAt.After(*since)) {
+				t := *it.UpdatedAt
+				since = &t
+			}
+		}
+		return &TrackedItems{Since: since, FloorNumber: floor, Items: []TrackedItem{}}, map[int]Event{}, map[int]Event{}
+	}
+	oldMap := make(map[int]string, len(prev.Items))
+	curMap := make(map[int]string, len(prev.Items))
+	for _, it := range prev.Items {
+		oldMap[it.Number] = it.State
+		curMap[it.Number] = it.State
+	}
+	protected := map[int]bool{}
+	opened := map[int]Event{}
+	states := map[int]Event{}
+	floor := prev.FloorNumber
+	for _, it := range fetched {
+		if oldState, tracked := oldMap[it.Number]; tracked {
+			curMap[it.Number] = it.State
+			if it.State != oldState {
+				protected[it.Number] = true
+				states[it.Number] = trackedStateEvent(kind, it)
+			}
+			continue
+		}
+		if it.Number > prev.FloorNumber && (prev.Since == nil || (it.CreatedAt != nil && !it.CreatedAt.Before(*prev.Since))) {
+			curMap[it.Number] = it.State
+			protected[it.Number] = true
+			opened[it.Number] = trackedOpenedEvent(kind, it)
+			states[it.Number] = trackedStateEvent(kind, it)
+		}
+	}
+	if len(curMap) > maxTracked {
+		evictable := make([]TrackedItem, 0, len(curMap))
+		for num, st := range curMap {
+			if !protected[num] {
+				evictable = append(evictable, TrackedItem{Number: num, State: st})
+			}
+		}
+		slices.SortFunc(evictable, func(a, b TrackedItem) int {
+			if c := cmp.Compare(evictionTier(a.State), evictionTier(b.State)); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Number, b.Number)
+		})
+		need := min(len(curMap)-maxTracked, len(evictable))
+		for i := range need {
+			delete(curMap, evictable[i].Number)
+			floor = max(floor, evictable[i].Number)
+		}
+	}
+	items := make([]TrackedItem, 0, len(curMap))
+	for num, st := range curMap {
+		items = append(items, TrackedItem{Number: num, State: st})
+	}
+	slices.SortFunc(items, func(a, b TrackedItem) int { return cmp.Compare(a.Number, b.Number) })
+	var since *time.Time
+	if prev.Since != nil {
+		t := *prev.Since
+		since = &t
+	}
+	return &TrackedItems{Since: since, FloorNumber: floor, Items: items}, opened, states
+}
+
+func evictionTier(state string) int {
+	switch state {
+	case "merged":
+		return 0
+	case "closed":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func trackedOpenedEvent(kind string, it rawTracked) Event {
+	idKey := "number"
+	if kind == "mr" {
+		idKey = "iid"
+	}
+	labels := it.Labels
+	if labels == nil {
+		labels = []string{}
+	}
+	return Event{
+		Type:       kind + ".opened",
+		Subject:    strconv.Itoa(it.Number),
+		OccurredAt: it.CreatedAt,
+		Payload: map[string]any{
+			idKey:        it.Number,
+			"title":      it.Title,
+			"author":     it.Author,
+			"labels":     labels,
+			"url":        it.URL,
+			"created_at": it.CreatedAt,
+		},
+	}
+}
+
+func trackedStateEvent(kind string, it rawTracked) Event {
+	idKey := "number"
+	if kind == "mr" {
+		idKey = "iid"
+	}
+	var at *time.Time
+	switch it.State {
+	case "merged":
+		at = it.MergedAt
+	case "closed":
+		at = it.ClosedAt
+	}
+	return Event{
+		Type:       kind + ".state_changed",
+		OccurredAt: at,
+		Payload: map[string]any{
+			idKey:   it.Number,
+			"title": it.Title,
+			"url":   it.URL,
+		},
+	}
 }
 
 // cvss is one CVSS rating of an advisory; set only with a score and a vector.
@@ -706,16 +1061,79 @@ func diffReleases(old, cur ReleaseState) []Event {
 	for _, n := range append(newNumbers(old.Issues, cur.Issues), newNumbers(old.PRs, cur.PRs)...) {
 		listed = append(listed, Event{Type: itemListed, Subject: strconv.Itoa(n)})
 	}
+	listed = append(listed, diffTracked("pr", "open", old.TrackedPRs, cur.TrackedPRs, old.PRs)...)
+	listed = append(listed, diffTracked("mr", "opened", old.TrackedMRs, cur.TrackedMRs, nil)...)
 	for _, n := range newDiscussions(old.Discussions, cur.Discussions) {
 		listed = append(listed, Event{Type: discussionListed, Subject: strconv.Itoa(n)})
 	}
-	// Issues, PRs and discussions share one numbering: number order is opening order.
-	slices.SortFunc(listed, func(a, b Event) int {
-		x, _ := strconv.Atoi(a.Subject)
-		y, _ := strconv.Atoi(b.Subject)
-		return x - y
+	// Issues, PRs, MRs and discussions sort by number ascending, with opened before state_changed for the same number.
+	slices.SortStableFunc(listed, func(a, b Event) int {
+		if c := cmp.Compare(itemNumber(a), itemNumber(b)); c != 0 {
+			return c
+		}
+		return cmp.Compare(itemOrder(a.Type), itemOrder(b.Type))
 	})
 	return append(append(events, listed...), newAdvisories(old.Advisories, cur.Advisories)...)
+}
+
+func itemNumber(e Event) int {
+	before, _, _ := strings.Cut(e.Subject, ":")
+	n, _ := strconv.Atoi(before)
+	return n
+}
+
+func itemOrder(typ string) int {
+	if typ == prStateListed || typ == mrStateListed {
+		return 1
+	}
+	return 0
+}
+
+// diffTracked emits opened and state_changed placeholders for tracked PRs or MRs.
+// A nil old with no non-empty legacy list is a baseline and emits nothing.
+func diffTracked(kind, openState string, old, cur *TrackedItems, legacyOld *[]int) []Event {
+	if cur == nil {
+		return nil
+	}
+	var oldMap map[int]string
+	switch {
+	case old != nil:
+		oldMap = make(map[int]string, len(old.Items))
+		for _, it := range old.Items {
+			oldMap[it.Number] = it.State
+		}
+	case legacyOld != nil && len(*legacyOld) > 0:
+		oldMap = map[int]string{}
+	default:
+		return nil
+	}
+	openedTyp, stateTyp, idKey := prOpenedListed, prStateListed, "number"
+	if kind == "mr" {
+		openedTyp, stateTyp, idKey = mrOpenedListed, mrStateListed, "iid"
+	}
+	var out []Event
+	for _, it := range cur.Items {
+		prevState, seen := oldMap[it.Number]
+		if !seen {
+			out = append(out, Event{Type: openedTyp, Subject: strconv.Itoa(it.Number)})
+			if it.State != openState {
+				out = append(out, Event{
+					Type:    stateTyp,
+					Subject: fmt.Sprintf("%d:%s>%s", it.Number, openState, it.State),
+					Payload: map[string]any{idKey: it.Number, "from": openState, "to": it.State},
+				})
+			}
+			continue
+		}
+		if prevState != it.State {
+			out = append(out, Event{
+				Type:    stateTyp,
+				Subject: fmt.Sprintf("%d:%s>%s", it.Number, prevState, it.State),
+				Payload: map[string]any{idKey: it.Number, "from": prevState, "to": it.State},
+			})
+		}
+	}
+	return out
 }
 
 // newDiscussions lists the numbers of cur above old's highest, oldest first; no list in old is a baseline.

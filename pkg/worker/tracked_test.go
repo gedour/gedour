@@ -201,13 +201,21 @@ func TestTrackedPRsThroughWorker(t *testing.T) {
 	}
 }
 
-// 024-AC9: upgrading a pre-024 watch_states row with legacy prs works end-to-end through the worker.
+// 024-AC9: upgrading a pre-024 watch_states row with legacy prs works end-to-end through the worker,
+// seeding still-open legacy PRs silently so their later close/merge emits pr.state_changed.
 func TestTrackedPRLegacyUpgradeThroughWorker(t *testing.T) {
 	e := newEnv(t)
+	var merged98 atomic.Bool
+	tMerge := t0.Add(10 * time.Minute)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pr98 := ghPullJSON(98, "open", "open before upgrade", "carol", t0.Add(-2*time.Hour), t0.Add(-time.Hour), nil, nil)
+		if merged98.Load() {
+			pr98 = ghPullJSON(98, "closed", "open before upgrade", "carol", t0.Add(-2*time.Hour), tMerge, &tMerge, &tMerge)
+		}
 		_ = json.NewEncoder(w).Encode([]map[string]any{
 			ghPullJSON(105, "open", "after upgrade", "alice", t0, t0, nil, nil),
 			ghPullJSON(100, "closed", "before upgrade", "bob", t0.Add(-time.Hour), t0, &t0, &t0),
+			pr98,
 		})
 	}))
 	defer srv.Close()
@@ -218,13 +226,25 @@ func TestTrackedPRLegacyUpgradeThroughWorker(t *testing.T) {
 		nonEmpty, empty, t0.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	tick(t, e.worker(t, e.pool, collect.Collectors()))
+	w := e.worker(t, e.pool, collect.Collectors())
+	tick(t, w)
 
 	if got := strings.Join(e.events(t, nonEmpty), ","); got != "pr.opened 105" {
 		t.Fatalf("non-empty legacy upgrade: %s", got)
 	}
 	if got := e.events(t, empty); len(got) != 0 {
 		t.Fatalf("empty legacy upgrade emitted: %v", got)
+	}
+
+	// Next poll: legacy open PR #98 merges and emits pr.state_changed.
+	merged98.Store(true)
+	e.clock.set(tMerge)
+	tick(t, w)
+	if got := strings.Join(e.events(t, nonEmpty), ","); got != "pr.opened 105,pr.state_changed 98" {
+		t.Fatalf("after legacy open PR merge: %s", got)
+	}
+	if n := e.count(t, `SELECT count(*) FROM events WHERE watch_id = $1 AND type = 'pr.state_changed' AND payload->>'number' = '98' AND payload->>'from' = 'open' AND payload->>'to' = 'merged'`, nonEmpty); n != 1 {
+		t.Fatalf("expected 1 open->merged event for #98, got %d", n)
 	}
 }
 

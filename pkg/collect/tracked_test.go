@@ -262,20 +262,37 @@ func TestTrackedPRLifecycleAndOrder(t *testing.T) {
 }
 
 // 024-AC9: upgrading a pre-024 github_repo state with non-empty legacy prs emits pr.opened (and
-// state_changed if already merged) for PRs > max(prs) while keeping pre-existing PRs silent; an empty
+// state_changed if already merged) for PRs > max(prs), silently seeds still-open legacy PRs into
+// tracked_prs so their later closes/merges fire while keeping closed legacy PRs silent, and an empty
 // legacy prs: [] baselines quietly in 1 page with 0 events.
 func TestTrackedPRLegacyUpgrade(t *testing.T) {
 	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	mergedAt := base.Add(5 * time.Minute)
+	laterMerge := base.Add(20 * time.Minute)
+	var mu sync.Mutex
+	pr8Merged := false
 	pageHits := 0
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		merged8 := pr8Merged
 		pageHits++
+		mu.Unlock()
 		w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/pulls?state=all&sort=updated&direction=desc&per_page=100&page=2>; rel="next"`, srv.URL))
+		pr8 := mockPR{Number: 8, State: "open", Title: "still open", Author: "carol", CreatedAt: base.Add(-2 * time.Hour), UpdatedAt: base.Add(-time.Hour)}
+		if merged8 {
+			pr8.State = "closed"
+			pr8.UpdatedAt = laterMerge
+			pr8.ClosedAt = &laterMerge
+			pr8.MergedAt = &laterMerge
+		}
 		list := []map[string]any{
 			(mockPR{Number: 15, State: "closed", Title: "fast", Author: "bob", CreatedAt: base, UpdatedAt: mergedAt, ClosedAt: &mergedAt, MergedAt: &mergedAt}).ghJSON(),
 			(mockPR{Number: 14, State: "open", Title: "new", Author: "alice", CreatedAt: base, UpdatedAt: base}).ghJSON(),
-			(mockPR{Number: 12, State: "closed", Title: "pre", Author: "old", CreatedAt: base.Add(-time.Hour), UpdatedAt: mergedAt, ClosedAt: &mergedAt, MergedAt: &mergedAt}).ghJSON(),
+			(mockPR{Number: 12, State: "closed", Title: "pre merged", Author: "old", CreatedAt: base.Add(-time.Hour), UpdatedAt: mergedAt, ClosedAt: &mergedAt, MergedAt: &mergedAt}).ghJSON(),
+			(mockPR{Number: 10, State: "closed", Title: "pre closed", Author: "old", CreatedAt: base.Add(-time.Hour), UpdatedAt: base.Add(-30 * time.Minute), ClosedAt: &mergedAt}).ghJSON(),
+			pr8.ghJSON(),
+			(mockPR{Number: 3, State: "open", Title: "older than legacy list", Author: "old", CreatedAt: base.Add(-48 * time.Hour), UpdatedAt: base.Add(-24 * time.Hour)}).ghJSON(),
 		}
 		_ = json.NewEncoder(w).Encode(list)
 	}))
@@ -285,7 +302,12 @@ func TestTrackedPRLegacyUpgrade(t *testing.T) {
 	cfg := cfgJSON(t, map[string]any{"repo": "o/r", "api_url": srv.URL, "releases": false, "new_prs": true})
 
 	t.Run("non-empty legacy prs", func(t *testing.T) {
-		old := json.RawMessage(`{"prs":[12,8]}`)
+		t.Cleanup(func() {
+			mu.Lock()
+			pr8Merged = false
+			mu.Unlock()
+		})
+		old := json.RawMessage(`{"prs":[12,10,8,8]}`)
 		f := fetcher(t)
 		f.Prev = old
 		cur, err := c.Collect(t.Context(), f, cfg, nil)
@@ -295,6 +317,20 @@ func TestTrackedPRLegacyUpgrade(t *testing.T) {
 		if strings.Contains(string(cur), `"prs"`) {
 			t.Fatalf("legacy prs still written: %s", cur)
 		}
+		// Raw Diff must not emit a placeholder for silently seeded open legacy PR #8.
+		rawEv, err := c.Diff(old, cur)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawSubjects := make([]string, len(rawEv))
+		for i, e := range rawEv {
+			rawSubjects[i] = e.Type + " " + e.Subject
+		}
+		check(t, rawSubjects, []string{
+			prOpenedListed + " 14",
+			prOpenedListed + " 15",
+			prStateListed + " 15:open>merged",
+		})
 		ev, err := enrichTracked(c, old, cur, f)
 		if err != nil {
 			t.Fatal(err)
@@ -304,10 +340,38 @@ func TestTrackedPRLegacyUpgrade(t *testing.T) {
 			`pr.opened 15 {"author":"bob","created_at":"2026-11-01T12:00:00Z","labels":[],"number":15,"title":"fast","url":"https://github.com/o/r/pull/15"}`,
 			`pr.state_changed 15:open>merged {"from":"open","number":15,"title":"fast","to":"merged","url":"https://github.com/o/r/pull/15"}`,
 		})
+		var st ReleaseState
+		if err := json.Unmarshal(cur, &st); err != nil || st.TrackedPRs == nil {
+			t.Fatalf("unmarshal upgraded state: %s %v", cur, err)
+		}
+		wantItems := []TrackedItem{{Number: 8, State: "open"}, {Number: 14, State: "open"}, {Number: 15, State: "merged"}}
+		if !slices.Equal(st.TrackedPRs.Items, wantItems) {
+			t.Fatalf("upgraded items = %+v, want %+v", st.TrackedPRs.Items, wantItems)
+		}
+
+		// Next poll: seeded legacy open PR #8 merges -> emits pr.state_changed.
+		mu.Lock()
+		pr8Merged = true
+		mu.Unlock()
+		f2 := fetcher(t)
+		f2.Prev = cur
+		cur2, err := c.Collect(t.Context(), f2, cfg, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev2, err := enrichTracked(c, cur, cur2, f2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, summary(t, ev2), []string{
+			`pr.state_changed 8:open>merged {"from":"open","number":8,"title":"still open","to":"merged","url":"https://github.com/o/r/pull/8"}`,
+		})
 	})
 
 	t.Run("empty legacy prs baselines quietly", func(t *testing.T) {
+		mu.Lock()
 		pageHits = 0
+		mu.Unlock()
 		old := json.RawMessage(`{"prs":[]}`)
 		f := fetcher(t)
 		f.Prev = old
@@ -315,8 +379,11 @@ func TestTrackedPRLegacyUpgrade(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pageHits != 1 {
-			t.Fatalf("empty legacy prs read %d pages, want 1", pageHits)
+		mu.Lock()
+		hits := pageHits
+		mu.Unlock()
+		if hits != 1 {
+			t.Fatalf("empty legacy prs read %d pages, want 1", hits)
 		}
 		ev, err := enrichTracked(c, old, cur, f)
 		if err != nil {

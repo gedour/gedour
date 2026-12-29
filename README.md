@@ -324,8 +324,10 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   fire (a stored `"releases":null` or `[]` is an empty list: the first release fires). Unchecking it with every other box off is
   refused (400 on `releases`); `include_prereleases` keeps its value. Its box `new_issues` (config, default `false`) adds
   `issue.opened`, one per issue opened after the box is checked; each run then makes 1 more
-  request (the 50 newest issues and PRs, `/issues`). A run reports at most those 50: more than
-  that opened between two runs are not reported. Its box `new_prs` (config, default `false`, "Report pull requests")
+  request (the 50 newest issues and PRs, `/issues`) and stores the listed issue numbers (an issue numbered at or below
+  the oldest stored is not new; that window counts issues and PRs together: when more than 50 of them open between two
+  runs, the oldest are not reported). Its box `new_prs` (config,
+  default `false`, "Report pull requests")
   reads `/pulls?state=all&sort=updated&direction=desc&per_page=100` (1 page at baseline; up to 5 pages of 100 on
   subsequent runs back to the last successful run, so at most 500 PRs modified between two polls are read). It emits
   `pr.opened` for each PR opened after the box is checked and keeps it in `tracked_prs` (capped at 500 unchanged
@@ -334,8 +336,10 @@ or once the key is gone. Inbox marks are not audited, as on REST; the log lines 
   GitHub token on a private repository needs `Pull requests: read` for `new_prs`. `issue.opened` and `pr.opened`
   payload: `number`, `title`, `author`, `labels` (names, `[]` without any), `url`, `created_at`. A box is not part of
   the target: toggling one keeps the release states, but it is a config change, so on a watch with a credential only
-  its owner may toggle it, from the UI or a `manage` key. Checking a box makes the watch due at once; items opened
-  before that first run succeeds are in its baseline and are not reported. A paused watch takes the baseline when it
+  its owner may toggle it, from the UI or a `manage` key. The first run after a box is checked takes its kind as a
+  baseline (an uncheck then a check with no successful run between keeps the stored state going, and items opened
+  meanwhile fire). Checking a box makes the watch due at once; items opened before that first run succeeds are in its
+  baseline and are not reported. A paused watch takes the baseline when it
   resumes. To follow reviews, CI, labels or comments of one item, add a `github_pr`, `github_issue` or `github_discussion` watch.
 - A GitLab project watch (`gitlab_project`) mirrors `github_repo` with `releases` (default `true`, stored only when
   `false`) and `new_mrs` (default `false`, "Report merge requests"); unchecking both is refused (400 on `releases`).
@@ -932,8 +936,10 @@ v0.23.0 or later (its node runs Kubernetes 1.30+, for the `preStop` sleep action
   refuse `gitlab_project` config edits with 400 until replaced. User scripts comparing `watch.kind` to
   `"gitlab_release"` are not rewritten automatically and must be updated by hand. Rollback: scale web and
   worker to 0, run migration 32's `Down` section by hand (`psql`), delete version 32 from `goose_db_version`,
-  then deploy the older image. After a rollback, any watch that stored `releases: false` or `new_mrs` needs
-  one save from the older UI before API or MCP `PATCH` accepts edits to its config. Images v2.5.0 and later
+  then deploy the older image. After a rollback, the older image refuses (400) any config edit that still sends
+  `releases` or `new_mrs`: send the config without those keys (via API, MCP or the older UI) to clean it up;
+  removing them counts as a target change on the older image, clearing `watch_states` so the next run takes a
+  fresh baseline. Images v2.5.0 and later
   baseline a missing `releases` list quietly; images older than v2.5.0 read it as an empty list, so re-enable
   `releases` on affected watches and let one run succeed before rolling back to them to avoid emitting up to
   50 old releases.

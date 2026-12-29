@@ -817,3 +817,76 @@ func TestTrackedPageDecodeBounds(t *testing.T) {
 		}
 	}
 }
+
+// 024-AC6: a pre-existing PR pushed off the 100-item baseline page (number > floor_number,
+// created_at < since) stays silent when updated later.
+func TestTrackedPRPreExistingAboveFloorSkipped(t *testing.T) {
+	base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var pulls []mockPR
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		out := make([]map[string]any, 0, len(pulls))
+		for _, p := range pulls {
+			out = append(out, p.ghJSON())
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer srv.Close()
+
+	// Baseline: 100 older PRs (#1..#100) recently touched at base, leaving pre-existing #150 off page 1.
+	mu.Lock()
+	for n := 100; n >= 1; n-- {
+		pulls = append(pulls, mockPR{
+			Number:    n,
+			State:     "open",
+			Title:     fmt.Sprintf("old %d", n),
+			Author:    "a",
+			CreatedAt: base.Add(-48 * time.Hour),
+			UpdatedAt: base,
+		})
+	}
+	mu.Unlock()
+
+	c := Collectors()["github_repo"]
+	cfg := cfgJSON(t, map[string]any{"repo": "o/r", "api_url": srv.URL, "releases": false, "new_prs": true})
+	f0 := fetcher(t)
+	s0, err := c.Collect(t.Context(), f0, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Later poll: #150 (created before since, number > floor_number 100) gets updated.
+	mu.Lock()
+	pulls = []mockPR{{
+		Number:    150,
+		State:     "open",
+		Title:     "pre-existing higher number",
+		Author:    "bob",
+		CreatedAt: base.Add(-2 * time.Hour),
+		UpdatedAt: base.Add(10 * time.Minute),
+	}}
+	mu.Unlock()
+
+	f1 := fetcher(t)
+	f1.Prev = s0
+	s1, err := c.Collect(t.Context(), f1, cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := enrichTracked(c, s0, s1, f1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ev) != 0 {
+		t.Fatalf("expected 0 events for pre-existing PR #150, got %v", summary(t, ev))
+	}
+	var st ReleaseState
+	if err := json.Unmarshal(s1, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.TrackedPRs == nil || len(st.TrackedPRs.Items) != 0 {
+		t.Fatalf("expected empty tracked items, got %+v", st.TrackedPRs)
+	}
+}

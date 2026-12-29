@@ -679,4 +679,28 @@ describe("summarizeFoldedItem", () => {
     );
     expect(summarizeFoldedItem(removed)).toBe("Discussion #8 reacted, answer removed");
   });
+
+  // 024-AC20: chronological order follows event.observed_at then event.id (matching digests) even if an older event arrived later in the inbox.
+  it("orders folded clauses by event chronology rather than inbox arrival order", () => {
+    const olderClosed: WatchEvent = {
+      ...ev("pr.state_changed", { ...pr, number: 12, from: "open", to: "closed" }),
+      id: 100,
+      observed_at: "2026-11-04T10:00:00Z",
+    };
+    const newerReopened: WatchEvent = {
+      ...ev("pr.state_changed", { ...pr, number: 12, from: "closed", to: "open" }),
+      id: 101,
+      observed_at: "2026-11-04T10:05:00Z",
+    };
+    // Older event arrived later (first in newest-first inbox list); summary must still report reopened.
+    expect(summarizeFoldedItem(wrap(olderClosed, newerReopened))).toBe("PR #12 reopened");
+
+    // Same observed_at breaks ties by event.id ascending.
+    const tieMerged: WatchEvent = {
+      ...ev("pr.state_changed", { ...pr, number: 12, from: "open", to: "merged" }),
+      id: 102,
+      observed_at: "2026-11-04T10:05:00Z",
+    };
+    expect(summarizeFoldedItem(wrap(newerReopened, tieMerged))).toBe("PR #12 merged");
+  });
 });

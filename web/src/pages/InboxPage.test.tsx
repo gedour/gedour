@@ -1363,7 +1363,7 @@ describe("InboxPage", () => {
           id,
           type,
           occurred_at: null,
-          observed_at: new Date().toISOString(),
+          observed_at: over.created_at ?? new Date(Date.now() - (1000 - id) * 1000).toISOString(),
           payload: { number: 42, url: "https://github.com/o/r/pull/42", ...payload },
         },
         ...over,
@@ -1793,6 +1793,63 @@ describe("InboxPage", () => {
         ).toEqual([3, 2, 1]),
       );
       uRun.unmount();
+
+      // 024-AC24: u on a collapsed stack with a read lead and an unread child marks all loaded items read.
+      const srvMixedU = inboxServer([
+        prItem(15, "pr.state_changed", { from: "open", to: "merged" }, { read_at: yesterday() }),
+        prItem(14, "pr.opened", { author: "alice" }, { read_at: null }),
+      ]);
+      const mixedURun = renderApp("/inbox?state=all");
+      await screen.findByText("1 row (2 events)");
+      await userEvent.keyboard("j");
+      expect(document.getElementById("inbox-stack-w1-pr-42")?.closest("li")?.dataset.focused).toBe(
+        "true",
+      );
+      await userEvent.keyboard("u");
+      await waitFor(() =>
+        expect(
+          srvMixedU
+            .items()
+            .filter((i) => i.read_at)
+            .map((i) => i.id),
+        ).toEqual([15, 14]),
+      );
+      mixedURun.unmount();
+
+      // 024-AC20: late-routed older event (higher inbox id, lower event id/observed_at) still summarizes by event chronology.
+      inboxServer([
+        inboxItem(302, {
+          event: {
+            id: 100,
+            type: "pr.state_changed",
+            occurred_at: null,
+            observed_at: "2026-11-04T10:00:00Z",
+            payload: {
+              number: 12,
+              from: "open",
+              to: "closed",
+              url: "https://github.com/o/r/pull/12",
+            },
+          },
+        }),
+        inboxItem(301, {
+          event: {
+            id: 101,
+            type: "pr.state_changed",
+            occurred_at: null,
+            observed_at: "2026-11-04T10:05:00Z",
+            payload: {
+              number: 12,
+              from: "closed",
+              to: "open",
+              url: "https://github.com/o/r/pull/12",
+            },
+          },
+        }),
+      ]);
+      const chronoRun = renderApp("/inbox?state=all");
+      expect(await screen.findByText("PR #12 reopened")).toBeInTheDocument();
+      chronoRun.unmount();
 
       // jj e e in Unread.
       const srvE = inboxServer([

@@ -473,8 +473,16 @@ export function summarizeFoldedItem(items: Pick<InboxItem, "event">[]): string {
   let comments = 0;
   let reacts = 0;
   let reactTotal = 0;
-  // Inbox items arrive newest first; walk oldest to newest so latest facet values win and order matches digests.
-  const chrono = [...items].reverse();
+  // Match Go digests (ORDER BY e.observed_at, e.id); reverse first so ties keep oldest-first arrival order.
+  const chrono = [...items].reverse().sort((a, b) => {
+    const ta = Date.parse(a.event.observed_at);
+    const tb = Date.parse(b.event.observed_at);
+    if (!Number.isNaN(ta) && !Number.isNaN(tb) && ta !== tb) return ta - tb;
+    if (a.event.observed_at !== b.event.observed_at) {
+      return a.event.observed_at.localeCompare(b.event.observed_at);
+    }
+    return a.event.id - b.event.id;
+  });
   for (let i = 0; i < chrono.length; i++) {
     const entry = chrono[i];
     if (!entry) continue;

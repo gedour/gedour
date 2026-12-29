@@ -25,4 +25,4 @@
 | [021](021-read-on-open.md) | Mark read on upstream open | shipped |
 | [022](022-github-security-advisories.md) | GitHub security advisories and a releases box on repository watches | shipped |
 | [023](023-credential-replacement.md) | Credential replacement and expiry | shipped |
-| [024](024-pr-mr-tracking-and-folding.md) | Track opened PRs and MRs over time, and fold item updates in inbox and digests | in progress |
+| [024](024-pr-mr-tracking-and-folding.md) | Track opened PRs and MRs over time, and fold item updates in inbox and digests | shipped |

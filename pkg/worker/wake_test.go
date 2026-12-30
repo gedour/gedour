@@ -317,8 +317,11 @@ func TestLockedWatchDoesNotSpin(t *testing.T) {
 	if len(r.ran) != 0 {
 		t.Fatal("claimed a locked watch")
 	}
-	_ = tx.Rollback(ctx)
-	ranWithin(t, r, time.Now(), settle)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// minPass, jitter, and CI scheduling slack; still well under the 10 s safety poll.
+	ranWithin(t, r, time.Now(), 3*time.Second)
 }
 
 // 015-AC10: a burst of 1000 notifications within a second makes the watch loop pass at most twice.
